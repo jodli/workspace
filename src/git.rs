@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 use serde::Serialize;
 
 use crate::error::GitError;
-use crate::names::{BranchName, CommitSha};
+use crate::names::{BranchName, CommitSha, RefName};
 use crate::workspace::Lock;
 
 type Result<T> = std::result::Result<T, GitError>;
@@ -28,6 +28,9 @@ pub enum Rev<'a> {
     Local(&'a BranchName),
     /// `origin/<branch>`, the only remote ws knows.
     Origin(&'a BranchName),
+    Tag(&'a RefName),
+    /// A commit id, full or abbreviated.
+    Commit(&'a str),
 }
 
 impl Rev<'_> {
@@ -36,6 +39,8 @@ impl Rev<'_> {
             Self::Head => "HEAD".to_owned(),
             Self::Local(b) => format!("refs/heads/{b}"),
             Self::Origin(b) => format!("refs/remotes/origin/{b}"),
+            Self::Tag(t) => format!("refs/tags/{t}"),
+            Self::Commit(c) => c.to_owned(),
         }
     }
 }
@@ -323,6 +328,31 @@ impl Git {
             (Some(Ok(behind)), Some(Ok(ahead))) => Ok((ahead, behind)),
             _ => Err(unexpected("rev-list --left-right --count", &s)),
         }
+    }
+
+    /// The commit `rev` points at, peeling tags. `None` if it does not exist.
+    pub fn commit_of(&self, rev: Rev<'_>) -> Result<Option<CommitSha>> {
+        let spec = format!("{}^{{commit}}", rev.spec());
+        let Some(out) = self.query(["rev-parse", "--verify", "--quiet", &spec])? else {
+            return Ok(None);
+        };
+        out.parse()
+            .map(Some)
+            .map_err(|_| unexpected("rev-parse --verify", &out))
+    }
+
+    pub fn is_ancestor(&self, commit: Rev<'_>, of: Rev<'_>) -> Result<bool> {
+        Ok(self
+            .query(["merge-base", "--is-ancestor", &commit.spec(), &of.spec()])?
+            .is_some())
+    }
+
+    /// Commits of HEAD that no ref on origin contains: what would be lost
+    /// with this worktree's branch.
+    pub fn unpushed(&self) -> Result<usize> {
+        let s = self.read(["rev-list", "--count", "HEAD", "--not", "--remotes=origin"])?;
+        s.parse()
+            .map_err(|_| unexpected("rev-list --count --not --remotes", &s))
     }
 
     pub fn has(&self, rev: Rev<'_>) -> Result<bool> {

@@ -4,6 +4,7 @@
 //! `ws` can read what the space is for. Facts git already knows (repos,
 //! branches) are not stored there; they would go stale.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use jiff::civil::Date;
@@ -13,7 +14,7 @@ use crate::branch::{ChangeType, IssueType};
 use crate::config::parse_toml;
 use crate::error::{Error, WorkspaceError};
 use crate::git::WorktreeEntry;
-use crate::names::{BranchName, RepoName, SpaceName, TicketKey};
+use crate::names::{BranchName, RefName, RepoName, SpaceName, TicketKey};
 use crate::workspace::{Workspace, canonical, par_map};
 
 pub const NOTES_FILE: &str = "SPACE.md";
@@ -24,6 +25,10 @@ pub struct Meta {
     pub created: Date,
     #[serde(flatten)]
     pub purpose: Purpose,
+    /// Per repo, what its branch was started from when that was not the
+    /// default branch. Git does not remember this, so the space does.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub base: BTreeMap<RepoName, RefName>,
 }
 
 /// What a space is for. Two runs with the same purpose are the same space.
@@ -60,6 +65,7 @@ impl Meta {
         Self {
             created: jiff::Zoned::now().date(),
             purpose,
+            base: BTreeMap::new(),
         }
     }
 }
@@ -73,12 +79,32 @@ pub fn read_meta(dir: &Path) -> Result<Option<Meta>, Error> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(Error::io(&path)(e)),
     };
-    let front = text
-        .strip_prefix(FENCE)
-        .and_then(|r| r.strip_prefix('\n'))
-        .and_then(|r| r.split_once(&format!("\n{FENCE}")))
-        .map(|(front, _)| front);
-    front.map(|f| parse_toml(&path, f)).transpose()
+    split_notes(&text)
+        .map(|(front, _)| parse_toml(&path, front))
+        .transpose()
+}
+
+fn split_notes(text: &str) -> Option<(&str, &str)> {
+    let rest = text.strip_prefix(FENCE)?.strip_prefix('\n')?;
+    let end = rest.find(&format!("\n{FENCE}"))?;
+    Some((&rest[..end], &rest[end + 1 + FENCE.len()..]))
+}
+
+/// Adds bases for repos that have none recorded yet. Recorded bases never
+/// change. `Ok(false)` when there is no frontmatter to add them to.
+pub fn record_bases(dir: &Path, bases: &BTreeMap<RepoName, RefName>) -> Result<bool, Error> {
+    let path = dir.join(NOTES_FILE);
+    let text = std::fs::read_to_string(&path).map_err(Error::io(&path))?;
+    let Some((front, body)) = split_notes(&text) else {
+        return Ok(false);
+    };
+    let mut meta: Meta = parse_toml(&path, front)?;
+    for (repo, r) in bases {
+        meta.base.entry(repo.clone()).or_insert_with(|| r.clone());
+    }
+    let front = toml::to_string(&meta).map_err(|e| Error::io(&path)(std::io::Error::other(e)))?;
+    std::fs::write(&path, format!("{FENCE}\n{front}{FENCE}{body}")).map_err(Error::io(&path))?;
+    Ok(true)
 }
 
 /// Writes `SPACE.md` unless it exists. Returns whether it was written.
@@ -105,6 +131,8 @@ pub fn scaffold(dir: &Path, space: &SpaceName, meta: &Meta) -> Result<bool, Erro
 pub struct Found {
     pub repo: RepoName,
     pub entry: WorktreeEntry,
+    /// The base recorded for this repo in the space, if any.
+    pub base: Option<RefName>,
 }
 
 #[derive(Debug)]
@@ -134,6 +162,7 @@ fn registered(ws: &Workspace) -> Result<Vec<(PathBuf, Found)>, Error> {
                 Found {
                     repo: repo.clone(),
                     entry,
+                    base: None,
                 },
             ));
         }
@@ -180,12 +209,16 @@ fn scan(ws: &Workspace, names: Vec<SpaceName>) -> Result<Vec<SpaceScan>, Error> 
     let mut out = Vec::new();
     for name in names {
         let dir = ws.space_dir(&name);
+        let meta = read_meta(&dir)?;
         let mut worktrees = Vec::new();
         let mut strays = Vec::new();
         for child in subdirs(&dir)? {
             let key = canonical(&child);
             match registered.iter().find(|(p, _)| *p == key) {
-                Some((_, found)) => worktrees.push(found.clone()),
+                Some((_, found)) => worktrees.push(Found {
+                    base: meta.as_ref().and_then(|m| m.base.get(&found.repo).cloned()),
+                    ..found.clone()
+                }),
                 None => strays.push(child),
             }
         }
@@ -195,9 +228,9 @@ fn scan(ws: &Workspace, names: Vec<SpaceName>) -> Result<Vec<SpaceScan>, Error> 
             .map(|(_, f)| f.clone())
             .collect();
         out.push(SpaceScan {
-            meta: read_meta(&dir)?,
             name,
             dir,
+            meta,
             worktrees,
             missing,
             strays,

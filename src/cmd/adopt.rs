@@ -4,7 +4,7 @@
 use serde::Serialize;
 
 use super::Report;
-use super::create::{CreateOutcome, Fetch, WorktreeResult, place, warm_placed};
+use super::create::{CreateOutcome, WorktreeResult, place, warm_placed};
 use crate::error::{Error, Exit, WorkspaceError};
 use crate::git::{Rev, Untracked};
 use crate::names::{BranchName, RepoName, SpaceName};
@@ -72,7 +72,8 @@ pub fn adopt(
         std::fs::create_dir_all(&dir).map_err(Error::io(&dir))?;
     }
 
-    let (outcome, _) = place(&lock, &repo, &path, &branch, Fetch::Done)?;
+    let slot = repo.slot(&path)?;
+    let (outcome, _) = place(&lock, &repo, &path, &branch, &slot, None)?;
     let notes_created = space::scaffold(
         &dir,
         &space,
@@ -90,6 +91,8 @@ pub fn adopt(
             path,
             branch,
             outcome,
+            base: None,
+            base_mismatch: None,
             fetch_error,
         },
         restored_default,

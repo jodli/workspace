@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::branch::{ChangeType, IssueType};
-use crate::names::{BranchName, RepoName, SpaceName};
+use crate::names::{BranchName, RefName, RepoName, SpaceName};
 
 /// Process exit codes. 0 and 1 come with a normal result on stdout, the rest
 /// with an error object.
@@ -67,8 +67,23 @@ pub enum InputError {
         space: SpaceName,
         existing: Box<crate::space::Meta>,
     },
+    #[error("{0} does not apply to a spike")]
+    SpikeFlag(&'static str),
+    #[error("'{0}' is not a ticket key")]
+    NotTicketKey(String),
+    #[error("invalid --base: {0}")]
+    BaseArg(String),
+    #[error("base not found: {}", unresolved_list(.0))]
+    BaseUnresolved(Vec<(RepoName, RefName)>),
     #[error("{0}")]
     Usage(String),
+}
+
+fn unresolved_list(list: &[(RepoName, RefName)]) -> String {
+    list.iter()
+        .map(|(repo, r)| format!("'{r}' in {repo}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 impl InputError {
@@ -82,6 +97,10 @@ impl InputError {
             Self::MergedProof(_) => "input.merged_proof",
             Self::MergedUnused(_) => "input.merged_unused",
             Self::UnknownRepo(_) => "input.unknown_repo",
+            Self::SpikeFlag(_) => "input.spike_flag",
+            Self::NotTicketKey(_) => "input.not_ticket_key",
+            Self::BaseArg(_) => "input.base_arg",
+            Self::BaseUnresolved(_) => "input.base_unresolved",
             Self::SpaceConflict { .. } => "input.space_conflict",
             Self::Usage(_) => "input.usage",
         }
@@ -118,6 +137,20 @@ impl InputError {
             }
             Self::SpaceConflict { .. } => {
                 "`ws status <space>` shows what the space is; pick another name".into()
+            }
+            Self::SpikeFlag(_) => "drop it: a spike has no ticket".into(),
+            Self::NotTicketKey(_) => {
+                "pass the ticket key (PROJ-123 or 123); for work without a ticket use \
+                 `ws start <name> --issue spike <repo>...`"
+                    .into()
+            }
+            Self::BaseArg(_) => "--base <ref> applies to every repo, --base <repo>=<ref> to one; \
+                 each repo once, at most one plain --base"
+                .into(),
+            Self::BaseUnresolved(_) => {
+                "a base is a branch on origin, a tag or a commit sha; check it with \
+                 `git -C repos/<repo> ls-remote origin <ref>`. Nothing was created."
+                    .into()
             }
         })
     }

@@ -8,12 +8,11 @@ use serde::Serialize;
 use super::Report;
 use crate::branch::PrefixStyle;
 use crate::error::Error;
-use crate::git::Git;
-use crate::names::{BranchName, RemotePath, RepoName, SpaceName};
+use crate::names::{BranchName, RefName, RemotePath, RepoName, SpaceName};
 use crate::removal::MissingView;
 use crate::space::{self, Found, Meta, SpaceScan};
 use crate::workspace::{RepoFacts, Workspace, par_map};
-use crate::worktree::Facts;
+use crate::worktree::{self, Facts};
 
 #[derive(Debug, Serialize)]
 pub struct ListReport {
@@ -55,6 +54,10 @@ pub struct WorktreeView {
     pub path: PathBuf,
     pub branch: Option<BranchName>,
     pub default_branch: BranchName,
+    /// The base recorded for this worktree. `facts.compared_to` says whether
+    /// it still resolves or the default branch stood in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<RefName>,
     #[serde(flatten)]
     pub facts: Facts,
 }
@@ -111,12 +114,13 @@ pub fn space_views(ws: &Workspace, scans: Vec<SpaceScan>) -> Result<Vec<SpaceVie
 }
 
 pub fn worktree_view(ws: &Workspace, f: &Found) -> Result<WorktreeView, Error> {
-    let default_branch = ws.cloned(&f.repo)?.default_branch()?;
+    let (default_branch, facts) = worktree::measure(ws, f)?;
     Ok(WorktreeView {
-        facts: Facts::read(&Git::at(&f.entry.path), &default_branch)?,
+        facts,
         repo: f.repo.clone(),
         path: f.entry.path.clone(),
         branch: f.entry.branch.clone(),
+        base: f.base.clone(),
         default_branch,
     })
 }

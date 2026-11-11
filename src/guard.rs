@@ -44,9 +44,10 @@ pub fn respond(input: impl Read) -> Option<serde_json::Value> {
 }
 
 const USE_SPACE: &str = "repos/ holds canonical checkouts and is read-only. Work in a space: \
-     `ws start <KEY> --issue <type> <repo>` or `ws spike <name> <repo>`; \
+     `ws start <KEY> --issue <type> <repo>`, or `ws start <name> --issue spike <repo>` \
+     without a ticket; \
      `ws adopt <space> <repo> <branch>` for an existing branch.";
-const USE_WS_WORKTREES: &str = "worktrees are managed by ws: `ws spike`/`ws start`/`ws adopt` create them, \
+const USE_WS_WORKTREES: &str = "worktrees are managed by ws: `ws start`/`ws adopt` create them, \
      `ws drop`/`ws prune` remove them. `git worktree list` is fine.";
 const USE_DROP: &str = "spaces and worktrees are removed with `ws drop <space>` (or `ws prune`), which \
      refuses to lose work. Deleting them by hand leaves stale git state.";

@@ -94,16 +94,49 @@ name_type!(
     "segments of letters, digits, '.', '_', '-' separated by '/'"
 );
 
+/// `PROJ-123`: an uppercase project key, a dash, a number.
+fn is_project_key(s: &str) -> bool {
+    let Some((project, number)) = s.split_once('-') else {
+        return false;
+    };
+    let mut p = project.chars();
+    p.next().is_some_and(|c| c.is_ascii_uppercase())
+        && project.len() >= 2
+        && p.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && !number.is_empty()
+        && number.chars().all(|c| c.is_ascii_digit())
+}
+
 name_type!(
-    /// A ticket id from any tracker: a `PROJ-123` style key or a bare
-    /// issue number like `123`. It names the space and ends the
-    /// branch, so it must be a path segment; the digit keeps a ticket title
-    /// from being passed by mistake. A bare number assumes one tracker per
-    /// workspace.
+    /// A ticket id: a `PROJ-123` style key, or a bare issue number like
+    /// `123` as GitHub and GitLab issues use. It names the space and ends
+    /// the branch. A bare number assumes one tracker per workspace.
     TicketKey,
     "ticket key",
-    |s| is_segment(s) && s.chars().any(|c| c.is_ascii_digit()),
-    "the tracker's ticket id, e.g. PROJ-123 or 123"
+    |s| is_project_key(s) || (!s.is_empty() && s.len() <= 20 && s.chars().all(|c| c.is_ascii_digit())),
+    "PROJ-123 (uppercase project key, dash, number) or a bare issue number"
+);
+
+name_type!(
+    /// The name of a spike, a space without a ticket. Lowercase so it can
+    /// never be mistaken for a ticket key.
+    SpikeName,
+    "spike name",
+    |s| !s.is_empty()
+        && s.len() <= 60
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+    "lowercase letters, digits and '-', not starting or ending with '-'"
+);
+
+name_type!(
+    /// What a new branch starts from: a branch on origin, a tag, or a
+    /// commit sha. Same character rules as a branch name.
+    RefName,
+    "ref",
+    is_ref,
+    "a branch, tag or commit sha"
 );
 
 name_type!(
@@ -115,22 +148,27 @@ name_type!(
     "full lowercase hex commit id (40 or 64 characters)"
 );
 
+/// The parts of `git check-ref-format` that can be checked without git;
+/// git still has the final word.
+fn is_ref(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with(['-', '/'])
+        && !s.ends_with(['/', '.'])
+        && !s.ends_with(".lock")
+        && !s.contains("..")
+        && !s.contains("//")
+        && !s.contains("@{")
+        && s != "HEAD"
+        && !s
+            .chars()
+            .any(|c| c.is_ascii_control() || " ~^:?*[\\".contains(c))
+}
+
 name_type!(
-    /// A local branch name. Mirrors the parts of `git check-ref-format` that
-    /// can be checked without git; git still has the final word.
+    /// A local branch name.
     BranchName,
     "branch name",
-    |s| {
-        !s.is_empty()
-            && !s.starts_with(['-', '/'])
-            && !s.ends_with(['/', '.'])
-            && !s.ends_with(".lock")
-            && !s.contains("..")
-            && !s.contains("//")
-            && !s.contains("@{")
-            && s != "HEAD"
-            && !s.chars().any(|c| c.is_ascii_control() || " ~^:?*[\\".contains(c))
-    },
+    is_ref,
     "a valid git branch name"
 );
 
@@ -158,7 +196,7 @@ pub(crate) trait BranchLeaf {
     fn leaf(&self) -> &str;
 }
 
-impl BranchLeaf for SpaceName {
+impl BranchLeaf for SpikeName {
     fn leaf(&self) -> &str {
         &self.0
     }
@@ -198,9 +236,27 @@ impl DirName {
     }
 }
 
+// Ticket keys and spike names are valid segments by construction.
 impl From<&TicketKey> for SpaceName {
     fn from(key: &TicketKey) -> Self {
-        // A ticket key is a valid segment by construction.
         Self(key.0.clone())
+    }
+}
+
+impl From<&SpikeName> for SpaceName {
+    fn from(name: &SpikeName) -> Self {
+        Self(name.0.clone())
+    }
+}
+
+impl RefName {
+    /// A ref that is a valid branch name names a branch on origin too.
+    pub fn as_branch(&self) -> Option<BranchName> {
+        self.0.parse().ok()
+    }
+
+    /// Hex of commit-id length, so worth trying as a sha.
+    pub fn looks_like_sha(&self) -> bool {
+        (4..=64).contains(&self.0.len()) && self.0.chars().all(|c| c.is_ascii_hexdigit())
     }
 }

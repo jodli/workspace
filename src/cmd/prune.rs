@@ -63,11 +63,11 @@ pub enum WorktreeVerdict {
 #[derive(Debug, Serialize)]
 #[serde(tag = "progress", rename_all = "snake_case")]
 pub enum Progress {
-    /// Nothing committed beyond the default branch yet; just started.
+    /// Nothing committed beyond its base yet; just started.
     NoCommits,
-    /// Pushed, with commits not on the default branch: an open PR/MR, or a
-    /// squash merge that `merge_check` can confirm.
-    Unmerged { ahead_of_default: usize },
+    /// Pushed, with commits on neither its base nor the default branch: an
+    /// open PR/MR, or a squash merge that `merge_check` can confirm.
+    Unmerged { ahead: usize },
 }
 
 impl WorktreeVerdict {
@@ -81,11 +81,11 @@ impl WorktreeVerdict {
                         basis: wt.basis().clone(),
                     }
                 } else {
-                    let progress = if e.facts.on_default() {
+                    let progress = if e.facts.integrated() {
                         Progress::NoCommits
                     } else {
                         Progress::Unmerged {
-                            ahead_of_default: e.facts.ahead_of_default,
+                            ahead: e.facts.ahead,
                         }
                     };
                     Self::Active {

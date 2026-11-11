@@ -8,53 +8,85 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
+use crate::base::{Resolved, Target};
 use crate::error::Error;
 use crate::git::{Changes, Git, Rev, Untracked, Upstream};
 use crate::names::{BranchName, CommitSha, RepoName};
 use crate::space::Found;
-use crate::workspace::Lock;
+use crate::workspace::{Lock, Workspace};
 
-/// What git says about a worktree, measured against the repo's default branch.
+/// What git says about a worktree, measured against its base: the base
+/// recorded for it in the space if that still resolves, else the default
+/// branch.
 #[derive(Debug, Clone, Serialize)]
 pub struct Facts {
     pub head: Option<CommitSha>,
     pub changes: Changes,
     pub upstream: Upstream,
-    /// Commits not on the upstream, or not on the default branch when there
-    /// is no live upstream. Without that fallback a never-pushed branch would
-    /// count as fully pushed.
+    /// Commits not on the upstream, or, without a live upstream, on no ref
+    /// of origin at all: what would be lost with the branch.
     pub unpushed: usize,
-    pub ahead_of_default: usize,
+    /// What `ahead` and `behind` count against, e.g. `origin/main`.
+    pub compared_to: String,
+    pub ahead: usize,
+    pub behind: usize,
+    /// Only for worktrees with a base: whether HEAD is on the default branch
+    /// too, so work merged further up the stack counts as landed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merged_into_default: Option<bool>,
 }
 
 impl Facts {
-    pub fn read(git: &Git, default: &BranchName) -> Result<Self, Error> {
+    pub fn read(git: &Git, base: Option<&Target>, default: &BranchName) -> Result<Self, Error> {
         let status = git.status(Untracked::Count)?;
-        let (ahead_of_default, _) = git.ahead_behind(Rev::Origin(default))?;
+        let fallback = Target::Origin(default.clone());
+        let target = base.unwrap_or(&fallback);
+        let (ahead, behind) = git.ahead_behind(target.rev())?;
+        let merged_into_default = match base {
+            Some(_) => Some(git.is_ancestor(Rev::Head, Rev::Origin(default))?),
+            None => None,
+        };
         let unpushed = match &status.upstream {
             Upstream::Set { ahead, .. } => *ahead,
-            Upstream::None | Upstream::Gone { .. } => ahead_of_default,
+            Upstream::None | Upstream::Gone { .. } => git.unpushed()?,
         };
         Ok(Self {
             head: status.head,
             changes: status.changes,
             upstream: status.upstream,
             unpushed,
-            ahead_of_default,
+            compared_to: target.shown(),
+            ahead,
+            behind,
+            merged_into_default,
         })
     }
 
-    /// Every commit is on the default branch, so the local branch holds
-    /// nothing of its own.
-    pub fn on_default(&self) -> bool {
-        self.ahead_of_default == 0
+    /// Every commit is on the base or on the default branch, so the local
+    /// branch holds nothing of its own.
+    pub fn integrated(&self) -> bool {
+        self.ahead == 0 || self.merged_into_default == Some(true)
     }
 
-    /// The work was pushed once and is now on the default branch: it landed.
-    /// A branch that was never pushed and is on default was never started.
+    /// The work was pushed once and is now integrated: it landed. A branch
+    /// that was never pushed and has nothing of its own was never started.
     pub fn landed(&self) -> bool {
-        self.on_default() && !matches!(self.upstream, Upstream::None)
+        self.integrated() && !matches!(self.upstream, Upstream::None)
     }
+}
+
+/// Facts of a found worktree, with its repo's default branch.
+pub fn measure(ws: &Workspace, found: &Found) -> Result<(BranchName, Facts), Error> {
+    let repo = ws.cloned(&found.repo)?;
+    let default = repo.default_branch()?;
+    // A recorded base that no longer resolves, typically a branch deleted
+    // after its merge, falls back to the default branch.
+    let base = match &found.base {
+        Some(r) => Resolved::find(&repo.git, r)?.map(|found| found.target),
+        None => None,
+    };
+    let facts = Facts::read(&Git::at(&found.entry.path), base.as_ref(), &default)?;
+    Ok((default, facts))
 }
 
 /// The identifying fields every per-worktree report entry carries.
@@ -163,7 +195,7 @@ impl Worktree<Unchecked> {
             };
             return Checked::Removable(self.into_removable(basis, true));
         } else if facts.unpushed == 0 {
-            let delete_branch = facts.on_default();
+            let delete_branch = facts.integrated();
             return Checked::Removable(self.into_removable(Basis::NothingUnpushed, delete_branch));
         } else if let Some(sha) = merged.first() {
             Keep::HeadMoved {

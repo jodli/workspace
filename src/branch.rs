@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::InputError;
-use crate::names::{BranchName, SpaceName, TicketKey};
+use crate::names::{BranchName, SpaceName, SpikeName, TicketKey};
 
 /// Ticket types as the agent reports them, in the common names trackers use. `SubTask` and `Epic` exist so
 /// they can be refused with a precise hint instead of a generic parse error.
@@ -18,6 +18,8 @@ pub enum IssueType {
     #[value(alias = "feature")]
     Story,
     Task,
+    /// Exploration without a ticket. The name is free-form.
+    Spike,
     // Hidden from --help but still parsed, so passing them gets the
     // precise refusal instead of "invalid value".
     #[value(hide = true)]
@@ -110,6 +112,7 @@ pub fn resolve(issue: IssueType, change: Option<ChangeType>) -> Result<ChangeTyp
         IssueType::Bug => ChangeType::Fix,
         IssueType::Story => ChangeType::Feat,
         IssueType::Task => return change.ok_or(InputError::ChangeRequired),
+        IssueType::Spike => return Err(InputError::SpikeFlag("--change")),
         IssueType::SubTask => return Err(InputError::SubTask),
         IssueType::Epic => return Err(InputError::Epic),
     };
@@ -126,21 +129,49 @@ pub fn resolve(issue: IssueType, change: Option<ChangeType>) -> Result<ChangeTyp
 /// What a space is for. Decides the branch name in every repo of the space.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Work {
-    Spike(SpaceName),
+    Spike(SpikeName),
     Ticket { key: TicketKey, change: ChangeType },
 }
 
 impl Work {
+    /// Reads `ws start <name> --issue <type>`: a spike takes a free-form
+    /// lowercase name and no ticket flags; everything else takes a ticket key.
+    pub fn parse(
+        name: &str,
+        issue: IssueType,
+        change: Option<ChangeType>,
+        has_parent: bool,
+    ) -> Result<Self, InputError> {
+        if issue == IssueType::Spike {
+            if change.is_some() {
+                return Err(InputError::SpikeFlag("--change"));
+            }
+            if has_parent {
+                return Err(InputError::SpikeFlag("--parent"));
+            }
+            return Ok(Self::Spike(name.parse()?));
+        }
+        let key = name
+            .parse()
+            .map_err(|_| InputError::NotTicketKey(name.to_owned()))?;
+        Ok(Self::Ticket {
+            key,
+            change: resolve(issue, change)?,
+        })
+    }
+
     pub fn space(&self) -> SpaceName {
         match self {
-            Self::Spike(name) => name.clone(),
+            Self::Spike(name) => SpaceName::from(name),
             Self::Ticket { key, .. } => SpaceName::from(key),
         }
     }
 
+    /// Spikes are `private/<name>` in every repo: they are not meant to be
+    /// merged, whatever the repo's convention.
     pub fn branch(&self, style: PrefixStyle) -> BranchName {
         match self {
-            Self::Spike(name) => BranchName::prefixed("spike", name),
+            Self::Spike(name) => BranchName::prefixed("private", name),
             Self::Ticket { key, change } => BranchName::prefixed(style.prefix(*change), key),
         }
     }
@@ -202,7 +233,7 @@ mod tests {
         let spike = Work::Spike("dep-audit".parse()?);
         assert_eq!(
             spike.branch(PrefixStyle::Gitflow).as_str(),
-            "spike/dep-audit"
+            "private/dep-audit"
         );
         Ok(())
     }

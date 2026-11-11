@@ -3,6 +3,7 @@ use std::process::ExitCode;
 use clap::{ColorChoice, Parser, Subcommand};
 use serde::Serialize;
 
+use ws::base::BaseArg;
 use ws::branch::{ChangeType, IssueType, PrefixStyle};
 use ws::cmd::prune::Apply;
 use ws::cmd::{self, Failure, Report};
@@ -48,19 +49,15 @@ enum Cmd {
     List,
     /// One space with its git state.
     Status { space: SpaceName },
-    /// New spike space: branch `spike/<name>` in each repo.
-    Spike {
-        name: SpaceName,
-        #[arg(required = true)]
-        repos: Vec<RepoName>,
-        #[command(flatten)]
-        warm: WarmArgs,
-    },
-    /// New ticket space `spaces/<KEY>`: branch `<prefix>/<KEY>` in each repo,
-    /// prefix from the issue type and the repo's style.
+    /// New space `spaces/<NAME>` with a worktree per repo. For a ticket the
+    /// branch is `<prefix>/<KEY>`, prefix from the issue type and the repo's
+    /// style; for `--issue spike` it is `private/<name>`.
     Start {
-        key: TicketKey,
-        /// Ticket type. For a sub-task, pass the parent's type.
+        /// A ticket key (PROJ-123 or 123), or with `--issue spike` a
+        /// lowercase name.
+        name: String,
+        /// Ticket type, or `spike` for work without a ticket. For a
+        /// sub-task, pass the parent's type.
         #[arg(long, value_enum)]
         issue: IssueType,
         /// Required for tasks; must match for bugs (fix) and stories (feat).
@@ -69,6 +66,11 @@ enum Cmd {
         /// The parent ticket, when KEY is a sub-task. Recorded in SPACE.md.
         #[arg(long)]
         parent: Option<TicketKey>,
+        /// Start new branches from this branch on origin, tag or commit
+        /// instead of the default branch. `<repo>=<ref>` for one repo; a plain
+        /// `<ref>` covers every repo without its own. Recorded in SPACE.md.
+        #[arg(long = "base", value_name = "[REPO=]REF")]
+        bases: Vec<BaseArg>,
         #[arg(required = true)]
         repos: Vec<RepoName>,
         #[command(flatten)]
@@ -141,24 +143,25 @@ fn run(cmd: Cmd) -> Result<Exit, Error> {
         Cmd::Sync => emit(&cmd::sync::sync(&ws)?),
         Cmd::List => emit(&cmd::list::list(&ws)?),
         Cmd::Status { space } => emit(&cmd::list::status(&ws, &space)?),
-        Cmd::Spike { name, repos, warm } => {
-            emit(&cmd::create::spike(&ws, name, &repos, warm.into())?)
-        }
         Cmd::Start {
-            key,
+            name,
             issue,
             change,
             parent,
+            bases,
             repos,
             warm,
         } => emit(&cmd::create::start(
             &ws,
-            key,
-            issue,
-            change,
-            parent,
-            &repos,
-            warm.into(),
+            cmd::create::Start {
+                name,
+                issue,
+                change,
+                parent,
+                repos,
+                bases,
+                warmth: warm.into(),
+            },
         )?),
         Cmd::Adopt {
             space,

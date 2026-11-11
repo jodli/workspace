@@ -1,16 +1,11 @@
 mod common;
 
-use common::{Fixture, REPO, TestResult, commit, git};
+use common::{Fixture, REPO, TestResult, commit, git, start_args};
 use ws::branch::{ChangeType, IssueType};
-use ws::cmd::create::{CreateOutcome, spike, start};
+use ws::cmd::create::{CreateOutcome, start};
 use ws::cmd::drop::{DropReport, drop};
 use ws::removal::{MergedProof, Safety};
-use ws::warm::Warmth;
 use ws::worktree::{Basis, Keep};
-
-fn repos() -> TestResult<Vec<ws::names::RepoName>> {
-    Ok(vec![REPO.parse()?])
-}
 
 fn drop_with(f: &Fixture, space: &str, merged: &[String]) -> TestResult<DropReport> {
     let proofs = merged
@@ -23,7 +18,7 @@ fn drop_with(f: &Fixture, space: &str, merged: &[String]) -> TestResult<DropRepo
 #[test]
 fn keeps_uncommitted_and_unpushed_work() -> TestResult {
     let f = Fixture::new()?;
-    spike(&f.ws()?, "s".parse()?, &repos()?, Warmth::Cold)?;
+    f.spike("s")?;
     let wt = f.worktree("s");
 
     std::fs::write(wt.join("scratch.txt"), "wip")?;
@@ -45,7 +40,7 @@ fn keeps_uncommitted_and_unpushed_work() -> TestResult {
 #[test]
 fn clean_fresh_space_goes_with_branch_and_notes_archived() -> TestResult {
     let f = Fixture::new()?;
-    spike(&f.ws()?, "s".parse()?, &repos()?, Warmth::Cold)?;
+    f.spike("s")?;
     let r = drop_with(&f, "s", &[])?;
     assert!(r.removal.space_removed);
     assert!(matches!(r.removal.removed[0].basis, Basis::NothingUnpushed));
@@ -54,7 +49,7 @@ fn clean_fresh_space_goes_with_branch_and_notes_archived() -> TestResult {
     assert_eq!(
         git(
             &f.root.join("repos").join(REPO),
-            &["branch", "--list", "spike/s"]
+            &["branch", "--list", "private/s"]
         )?,
         ""
     );
@@ -64,10 +59,10 @@ fn clean_fresh_space_goes_with_branch_and_notes_archived() -> TestResult {
 #[test]
 fn pushed_but_unmerged_branch_survives_its_worktree() -> TestResult {
     let f = Fixture::new()?;
-    spike(&f.ws()?, "s".parse()?, &repos()?, Warmth::Cold)?;
+    f.spike("s")?;
     let wt = f.worktree("s");
     commit(&wt, "work.txt", "pushed")?;
-    git(&wt, &["push", "--quiet", "-u", "origin", "spike/s"])?;
+    git(&wt, &["push", "--quiet", "-u", "origin", "private/s"])?;
 
     let r = drop_with(&f, "s", &[])?;
     assert!(matches!(r.removal.removed[0].basis, Basis::NothingUnpushed));
@@ -81,11 +76,11 @@ fn pushed_but_unmerged_branch_survives_its_worktree() -> TestResult {
 #[test]
 fn squash_merge_needs_proof_of_the_exact_head() -> TestResult {
     let f = Fixture::new()?;
-    spike(&f.ws()?, "s".parse()?, &repos()?, Warmth::Cold)?;
+    f.spike("s")?;
     let wt = f.worktree("s");
     let head = commit(&wt, "work.txt", "feature")?;
-    git(&wt, &["push", "--quiet", "-u", "origin", "spike/s"])?;
-    git(&f.origin, &["branch", "-D", "spike/s"])?;
+    git(&wt, &["push", "--quiet", "-u", "origin", "private/s"])?;
+    git(&f.origin(REPO), &["branch", "-D", "private/s"])?;
 
     let r = drop_with(&f, "s", &[])?;
     assert!(matches!(r.removal.kept[0].keep, Keep::UpstreamGone { .. }));
@@ -109,46 +104,23 @@ fn squash_merge_needs_proof_of_the_exact_head() -> TestResult {
 #[test]
 fn start_is_idempotent_and_refuses_a_different_purpose() -> TestResult {
     let f = Fixture::new()?;
-    let key: ws::names::TicketKey = "DEMO-1".parse()?;
-    let first = start(
-        &f.ws()?,
-        key.clone(),
-        IssueType::Story,
-        None,
-        None,
-        &repos()?,
-        Warmth::Cold,
-    )?;
+    let first = f.start("DEMO-1", IssueType::Story, &[], &[REPO])?;
     assert_eq!(first.worktrees[0].branch.as_str(), "feat/DEMO-1");
     assert!(matches!(
         &first.worktrees[0].outcome,
-        CreateOutcome::Created { base } if base == "origin/main"
+        CreateOutcome::Created
     ));
 
-    let again = start(
-        &f.ws()?,
-        key.clone(),
-        IssueType::Story,
-        None,
-        None,
-        &repos()?,
-        Warmth::Cold,
-    )?;
+    let again = f.start("DEMO-1", IssueType::Story, &[], &[REPO])?;
     assert!(matches!(
         again.worktrees[0].outcome,
         CreateOutcome::Existing { .. }
     ));
     assert!(!again.notes_created);
 
-    let other = start(
-        &f.ws()?,
-        key,
-        IssueType::Task,
-        Some(ChangeType::Chore),
-        None,
-        &repos()?,
-        Warmth::Cold,
-    );
+    let mut chore = start_args("DEMO-1", IssueType::Task, &[], &[REPO])?;
+    chore.change = Some(ChangeType::Chore);
+    let other = start(&f.ws()?, chore);
     assert!(other.is_err_and(|e| e.report().kind == "input.space_conflict"));
     Ok(())
 }
@@ -159,22 +131,28 @@ fn start_is_idempotent_and_refuses_a_different_purpose() -> TestResult {
 fn prune_only_clears_landed_work() -> TestResult {
     use ws::cmd::prune::{Apply, WorktreeVerdict, prune};
     let f = Fixture::new()?;
-    spike(&f.ws()?, "open".parse()?, &repos()?, Warmth::Cold)?;
-    spike(&f.ws()?, "landed".parse()?, &repos()?, Warmth::Cold)?;
+    f.spike("open")?;
+    f.spike("landed")?;
     for space in ["open", "landed"] {
         let wt = f.worktree(space);
         commit(&wt, &format!("{space}.txt"), space)?;
         git(
             &wt,
-            &["push", "--quiet", "-u", "origin", &format!("spike/{space}")],
+            &[
+                "push",
+                "--quiet",
+                "-u",
+                "origin",
+                &format!("private/{space}"),
+            ],
         )?;
     }
     // Fast-forward merge of `landed` on the server, source branch deleted.
     git(
-        &f.origin,
-        &["update-ref", "refs/heads/main", "refs/heads/spike/landed"],
+        &f.origin(REPO),
+        &["update-ref", "refs/heads/main", "refs/heads/private/landed"],
     )?;
-    git(&f.origin, &["branch", "-D", "spike/landed"])?;
+    git(&f.origin(REPO), &["branch", "-D", "private/landed"])?;
 
     let r = prune(&f.ws()?, &[], Apply::Remove)?;
     let verdict = |name: &str| r.spaces.iter().find(|s| s.space.as_str() == name);

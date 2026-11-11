@@ -1,22 +1,27 @@
 #![allow(dead_code)] // each test binary uses a different subset
 
-//! A throwaway workspace with one repo whose origin is a local bare repo.
+//! A throwaway workspace whose repos have local bare repos as origin, plus a
+//! scratch clone per repo to push to origin the way a teammate would.
 
 use std::error::Error;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use tempfile::TempDir;
+use ws::branch::IssueType;
+use ws::cmd::create::{CreateReport, Start, start};
+use ws::warm::Warmth;
 use ws::workspace::Workspace;
 
 pub type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
-pub const REPO: &str = "app";
+pub const REPO: &str = "repo-a";
 
 pub struct Fixture {
     _tmp: TempDir,
     pub root: PathBuf,
-    pub origin: PathBuf,
+    base: PathBuf,
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
@@ -48,38 +53,53 @@ pub fn commit(dir: &Path, file: &str, content: &str) -> TestResult<String> {
 }
 
 impl Fixture {
+    /// One conventional repo, `repo-a`.
     pub fn new() -> TestResult<Self> {
+        Self::with(&[(REPO, "")])
+    }
+
+    /// Repos by name and roster style column (`""` or `"gitflow"`).
+    pub fn with(repos: &[(&str, &str)]) -> TestResult<Self> {
         let tmp = TempDir::new()?;
         let base = dunce::canonicalize(tmp.path())?;
-        let seed = base.join("seed");
-        let origin = base.join("origin.git");
         let root = base.join("ws");
-        std::fs::create_dir_all(&seed)?;
-        git(&seed, &["init", "--quiet", "-b", "main"])?;
-        commit(&seed, ".gitignore", "target/\nnode_modules/\n")?;
-        git(
-            &base,
-            &["init", "--quiet", "--bare", "-b", "main", "origin.git"],
-        )?;
-        git(
-            &seed,
-            &["push", "--quiet", origin.to_str().ok_or("path")?, "main"],
-        )?;
-
         std::fs::create_dir_all(root.join("repos"))?;
         std::fs::write(
             root.join("ws.toml"),
             "[forge]\nkind = \"gitlab\"\nhost = \"git.example.com\"\n",
         )?;
-        std::fs::write(root.join("repos.tsv"), format!("{REPO}\tgroup/{REPO}\n"))?;
-        git(
-            &root.join("repos"),
-            &["clone", "--quiet", origin.to_str().ok_or("path")?, REPO],
-        )?;
+        let mut roster = String::new();
+        for (name, style) in repos {
+            let seed = base.join("seed").join(name);
+            std::fs::create_dir_all(&seed)?;
+            git(&seed, &["init", "--quiet", "-b", "main"])?;
+            commit(&seed, ".gitignore", "target/\nnode_modules/\n")?;
+            let origin = base.join("origins").join(format!("{name}.git"));
+            git(
+                &base,
+                &["init", "--quiet", "--bare", "-b", "main", path(&origin)?],
+            )?;
+            git(&seed, &["push", "--quiet", path(&origin)?, "main"])?;
+            git(
+                &root.join("repos"),
+                &["clone", "--quiet", path(&origin)?, name],
+            )?;
+            git(
+                &base,
+                &[
+                    "clone",
+                    "--quiet",
+                    path(&origin)?,
+                    path(&base.join("scratch").join(name))?,
+                ],
+            )?;
+            writeln!(roster, "{name}\tgroup/{name}\t{style}")?;
+        }
+        std::fs::write(root.join("repos.tsv"), roster)?;
         Ok(Self {
             _tmp: tmp,
             root,
-            origin,
+            base,
         })
     }
 
@@ -87,7 +107,115 @@ impl Fixture {
         Ok(Workspace::open(&self.root)?)
     }
 
-    pub fn worktree(&self, space: &str) -> PathBuf {
-        self.root.join("spaces").join(space).join(REPO)
+    pub fn origin(&self, repo: &str) -> PathBuf {
+        self.base.join("origins").join(format!("{repo}.git"))
     }
+
+    pub fn worktree(&self, space: &str) -> PathBuf {
+        self.worktree_of(space, REPO)
+    }
+
+    pub fn worktree_of(&self, space: &str, repo: &str) -> PathBuf {
+        self.root.join("spaces").join(space).join(repo)
+    }
+
+    /// A commit pushed to `branch` on origin, by someone else. Returns its sha.
+    pub fn push_commit(&self, repo: &str, branch: &str, file: &str) -> TestResult<String> {
+        let scratch = self.base.join("scratch").join(repo);
+        git(&scratch, &["fetch", "--quiet", "origin"])?;
+        let start = if git(&scratch, &["ls-remote", "--heads", "origin", branch])?.is_empty() {
+            "origin/main".to_owned()
+        } else {
+            format!("origin/{branch}")
+        };
+        git(&scratch, &["checkout", "--quiet", "-B", branch, &start])?;
+        let sha = commit(&scratch, file, file)?;
+        git(
+            &scratch,
+            &[
+                "push",
+                "--quiet",
+                "origin",
+                &format!("HEAD:refs/heads/{branch}"),
+            ],
+        )?;
+        Ok(sha)
+    }
+
+    /// Merges `from` into `into` on origin with a merge commit.
+    pub fn merge_on_origin(&self, repo: &str, from: &str, into: &str) -> TestResult {
+        let scratch = self.base.join("scratch").join(repo);
+        git(&scratch, &["fetch", "--quiet", "origin"])?;
+        git(
+            &scratch,
+            &["checkout", "--quiet", "-B", into, &format!("origin/{into}")],
+        )?;
+        git(
+            &scratch,
+            &[
+                "merge",
+                "--quiet",
+                "--no-ff",
+                "-m",
+                "merge",
+                &format!("origin/{from}"),
+            ],
+        )?;
+        git(
+            &scratch,
+            &[
+                "push",
+                "--quiet",
+                "origin",
+                &format!("HEAD:refs/heads/{into}"),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// A tag on origin at `sha`.
+    pub fn push_tag(&self, repo: &str, tag: &str, sha: &str) -> TestResult {
+        let scratch = self.base.join("scratch").join(repo);
+        git(&scratch, &["fetch", "--quiet", "origin"])?;
+        git(&scratch, &["tag", tag, sha])?;
+        git(&scratch, &["push", "--quiet", "origin", tag])?;
+        Ok(())
+    }
+
+    /// `ws start` the way the CLI calls it.
+    pub fn start(
+        &self,
+        name: &str,
+        issue: IssueType,
+        bases: &[&str],
+        repos: &[&str],
+    ) -> TestResult<CreateReport> {
+        Ok(start(&self.ws()?, start_args(name, issue, bases, repos)?)?)
+    }
+
+    /// A spike in `repo-a`, the common setup of the removal tests.
+    pub fn spike(&self, name: &str) -> TestResult<CreateReport> {
+        self.start(name, IssueType::Spike, &[], &[REPO])
+    }
+}
+
+fn path(p: &Path) -> TestResult<&str> {
+    p.to_str().ok_or_else(|| "non-utf8 path".into())
+}
+
+pub fn start_args(
+    name: &str,
+    issue: IssueType,
+    bases: &[&str],
+    repos: &[&str],
+) -> TestResult<Start> {
+    Ok(Start {
+        name: name.to_owned(),
+        issue,
+        change: None,
+        parent: None,
+        repos: repos.iter().map(|r| r.parse()).collect::<Result<_, _>>()?,
+        bases: bases.iter().map(|b| b.parse()).collect::<Result<_, _>>()?,
+        warmth: Warmth::Cold,
+    })
 }

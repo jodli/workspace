@@ -12,7 +12,7 @@ use crate::git::Upstream;
 use crate::names::{BranchName, CommitSha, RemotePath, RepoName, SpaceName};
 use crate::space::{self, Found};
 use crate::workspace::{Lock, Workspace, par_map};
-use crate::worktree::{Checked, Facts, Keep, Removed, Subject, Worktree};
+use crate::worktree::{self, Checked, Facts, Keep, Removed, Subject, Worktree};
 
 /// `<repo>=<sha>`: the agent saw on the forge that the PR/MR of this repo's
 /// branch was merged with this head commit.
@@ -97,7 +97,7 @@ fn merge_check(
 ) -> Option<MergeCheck> {
     let pushed = !matches!(facts.upstream, Upstream::None);
     match (&subject.branch, &facts.head) {
-        (Some(branch), Some(head)) if pushed && !facts.on_default() => Some(MergeCheck {
+        (Some(branch), Some(head)) if pushed && !facts.integrated() => Some(MergeCheck {
             command: forge.merged_heads(remote, branch),
             if_merged: format!("--merged {}={head}", subject.repo),
         }),
@@ -107,9 +107,8 @@ fn merge_check(
 
 pub fn evaluate(ws: &Workspace, found: &Found, proofs: &[MergedProof]) -> Result<Evaluated, Error> {
     let repo = ws.cloned(&found.repo)?;
-    let default = repo.default_branch()?;
+    let (_, facts) = worktree::measure(ws, found)?;
     let wt = Worktree::new(found, repo.git.clone());
-    let facts = Facts::read(&wt.git(), &default)?;
     let merged: Vec<&CommitSha> = proofs
         .iter()
         .filter(|p| p.repo == found.repo)

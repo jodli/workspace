@@ -7,6 +7,7 @@
 //! <root>/spaces/<space>/  one worktree per involved repo, plus SPACE.md
 //! ```
 
+pub mod base;
 pub mod branch;
 pub mod cmd;
 pub mod config;
