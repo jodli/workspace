@@ -4,11 +4,13 @@
 mod common;
 
 use common::{Fixture, REPO, TestResult, commit, git, start_args};
-use ws::base::BaseKind;
+use ws::base::{BaseKind, BaseView};
+use ws::branch::ChangeType;
 use ws::branch::IssueType::{Bug, Spike};
 use ws::cmd::create::{CreateOutcome, CreateReport, start};
 use ws::cmd::list::status;
 use ws::cmd::prune::{Apply, WorktreeVerdict, prune};
+use ws::error::{Error, ErrorReport};
 use ws::space::{Purpose, read_meta};
 
 const B: &str = "repo-b";
@@ -18,12 +20,14 @@ fn head(f: &Fixture, space: &str, repo: &str) -> TestResult<String> {
     git(&f.worktree_of(space, repo), &["rev-parse", "HEAD"])
 }
 
-fn err_kind(r: TestResult<CreateReport>) -> String {
-    match r {
-        Ok(_) => "ok".into(),
-        Err(e) => e
-            .downcast_ref::<ws::error::Error>()
-            .map_or_else(|| e.to_string(), |e| e.report().kind.to_owned()),
+fn report(r: Result<CreateReport, Error>) -> Option<ErrorReport> {
+    r.err().map(|e| e.report())
+}
+
+fn created_base(r: &CreateReport) -> Option<&BaseView> {
+    match &r.worktrees[0].outcome {
+        CreateOutcome::Created { base } => Some(base),
+        _ => None,
     }
 }
 
@@ -35,41 +39,28 @@ fn spike_is_private_in_every_repo_style() -> TestResult {
         assert_eq!(wt.branch.as_str(), "private/probe-x");
     }
     assert_eq!(r.meta.purpose, Purpose::Spike);
-    let notes = std::fs::read_to_string(&r.notes)?;
-    assert!(notes.contains(r#"kind = "spike""#));
+    assert!(std::fs::read_to_string(&r.notes)?.contains(r#"kind = "spike""#));
     Ok(())
 }
 
 #[test]
 fn names_and_flags_are_checked_against_the_issue_type() -> TestResult {
     let f = Fixture::new()?;
-    let not_a_key = f.start("probe-x", Bug, &[], &[REPO]);
-    let hint = match &not_a_key {
-        Err(e) => e
-            .downcast_ref::<ws::error::Error>()
-            .and_then(|e| e.report().hint.map(std::borrow::Cow::into_owned)),
-        Ok(_) => None,
-    };
-    assert!(hint.is_some_and(|h| h.contains("--issue spike")));
-    assert_eq!(err_kind(not_a_key), "input.not_ticket_key");
-    assert_eq!(
-        err_kind(f.start("KEY-1", Spike, &[], &[REPO])),
-        "input.invalid_name"
-    );
-    Ok(())
-}
+    let not_a_key = report(f.try_start("probe-x", Bug, &[], &[REPO])?).ok_or("started")?;
+    assert_eq!(not_a_key.kind, "input.not_ticket_key");
+    assert!(not_a_key.hint.is_some_and(|h| h.contains("--issue spike")));
 
-#[test]
-fn spike_refuses_change_and_parent() -> TestResult {
-    let f = Fixture::new()?;
+    let upper = report(f.try_start("KEY-1", Spike, &[], &[REPO])?).ok_or("started")?;
+    assert_eq!(upper.kind, "input.invalid_name");
+
     let mut with_change = start_args("probe-x", Spike, &[], &[REPO])?;
-    with_change.change = Some(ws::branch::ChangeType::Fix);
-    let r = start(&f.ws()?, with_change).map_err(Into::into);
-    assert_eq!(err_kind(r), "input.spike_flag");
+    with_change.change = Some(ChangeType::Fix);
     let mut with_parent = start_args("probe-x", Spike, &[], &[REPO])?;
     with_parent.parent = Some("KEY-1".parse()?);
-    let r = start(&f.ws()?, with_parent).map_err(Into::into);
-    assert_eq!(err_kind(r), "input.spike_flag");
+    for args in [with_change, with_parent] {
+        let kind = report(start(&f.ws()?, args)).map(|r| r.kind);
+        assert_eq!(kind, Some("input.spike_flag"));
+    }
     Ok(())
 }
 
@@ -92,22 +83,18 @@ fn branch_base_is_used_and_recorded() -> TestResult {
     let feature = f.push_commit(REPO, "feature/X", "x.txt")?;
     let r = f.start("KEY-1", Bug, &["feature/X"], &[REPO])?;
     assert_eq!(head(&f, "KEY-1", REPO)?, feature);
-    let base = r.worktrees[0].base.as_ref().ok_or("no base")?;
+    let base = created_base(&r).ok_or("not created")?;
     assert_eq!(
         (base.reference.as_str(), base.kind),
         ("feature/X", BaseKind::Branch)
     );
-    assert_eq!(
-        base.sha.as_ref().map(std::string::ToString::to_string),
-        Some(feature)
-    );
+    assert_eq!(base.sha.as_ref().map(ToString::to_string), Some(feature));
     let meta = read_meta(&r.path)?.ok_or("no meta")?;
-    assert_eq!(
-        meta.base
-            .get(&REPO.parse()?)
-            .map(ws::names::RefName::as_str),
-        Some("feature/X")
-    );
+    let recorded = meta
+        .base
+        .get(&REPO.parse()?)
+        .map(ws::names::RefName::as_str);
+    assert_eq!(recorded, Some("feature/X"));
     Ok(())
 }
 
@@ -119,10 +106,7 @@ fn tag_base_starts_at_the_tagged_commit() -> TestResult {
     f.push_commit(REPO, "main", "after.txt")?;
     let r = f.start("KEY-2", Bug, &["v1.0.0"], &[REPO])?;
     assert_eq!(head(&f, "KEY-2", REPO)?, tagged);
-    assert_eq!(
-        r.worktrees[0].base.as_ref().map(|b| b.kind),
-        Some(BaseKind::Tag)
-    );
+    assert_eq!(created_base(&r).map(|b| b.kind), Some(BaseKind::Tag));
     Ok(())
 }
 
@@ -141,16 +125,13 @@ fn per_repo_base_wins_over_the_plain_one() -> TestResult {
 fn missing_base_creates_nothing_anywhere() -> TestResult {
     let f = Fixture::with(&[(REPO, ""), (B, "")])?;
     f.push_commit(REPO, "feature/X", "x.txt")?;
-    let r = f.start("KEY-4", Bug, &["feature/X"], &[REPO, B]);
-    let message = match &r {
-        Err(e) => e.to_string(),
-        Ok(_) => String::new(),
-    };
+    let err = report(f.try_start("KEY-4", Bug, &["feature/X"], &[REPO, B])?).ok_or("started")?;
+    assert_eq!(err.kind, "input.base_unresolved");
     assert!(
-        message.contains(B) && message.contains("feature/X"),
-        "{message}"
+        err.message.contains(B) && err.message.contains("feature/X"),
+        "{}",
+        err.message
     );
-    assert_eq!(err_kind(r), "input.base_unresolved");
     assert!(!f.root.join("spaces/KEY-4").exists());
     Ok(())
 }
@@ -173,12 +154,9 @@ fn stacked_branch_is_measured_against_its_base() -> TestResult {
     )?;
     let view = status(&f.ws()?, &"KEY-5".parse()?)?;
     let facts = &view.worktrees[0].facts;
-    assert_eq!(
-        (facts.compared_to.as_str(), facts.behind, facts.ahead),
-        ("origin/feature/X", 1, 1)
-    );
+    assert_eq!(facts.base.reference.as_str(), "feature/X");
+    assert_eq!((facts.behind, facts.ahead), (1, 1));
 
-    // Merge the fix into feature/X on the server; main does not move.
     f.merge_on_origin(REPO, "fix/KEY-5", "feature/X")?;
     let r = prune(&f.ws()?, &[], Apply::DryRun)?;
     let space = r
@@ -204,19 +182,22 @@ fn rerun_reports_existing_and_changes_nothing() -> TestResult {
     let same = f.start("KEY-6", Bug, &["feature/X"], &[REPO])?;
     assert!(matches!(
         same.worktrees[0].outcome,
-        CreateOutcome::Existing { .. }
+        CreateOutcome::Existing {
+            base_mismatch: None,
+            ..
+        }
     ));
-    assert!(same.worktrees[0].base_mismatch.is_none());
 
     let other = f.start("KEY-6", Bug, &["main"], &[REPO])?;
-    let mismatch = other.worktrees[0]
-        .base_mismatch
-        .as_ref()
-        .ok_or("no mismatch")?;
-    assert_eq!(
-        mismatch.recorded.as_ref().map(ws::names::RefName::as_str),
-        Some("feature/X")
-    );
+    let CreateOutcome::Existing {
+        base_mismatch: Some(mismatch),
+        ..
+    } = &other.worktrees[0].outcome
+    else {
+        return Err("no mismatch reported".into());
+    };
+    let recorded = mismatch.recorded.as_ref().map(ws::names::RefName::as_str);
+    assert_eq!(recorded, Some("feature/X"));
     assert_eq!(head(&f, "KEY-6", REPO)?, before);
     Ok(())
 }
@@ -228,6 +209,7 @@ fn legacy_spike_branch_still_works() -> TestResult {
     let f = Fixture::new()?;
     let repo = f.root.join("repos").join(REPO);
     let wt = f.worktree("old");
+    let wt_path = wt.to_str().ok_or("path")?;
     git(
         &repo,
         &[
@@ -236,20 +218,18 @@ fn legacy_spike_branch_still_works() -> TestResult {
             "--quiet",
             "-b",
             "spike/old",
-            wt.to_str().ok_or("path")?,
+            wt_path,
             "origin/main",
         ],
     )?;
     std::fs::write(f.root.join("spaces/old/SPACE.md"), "# old\n")?;
 
     let view = status(&f.ws()?, &"old".parse()?)?;
-    assert_eq!(
-        view.worktrees[0]
-            .branch
-            .as_ref()
-            .map(ws::names::BranchName::as_str),
-        Some("spike/old")
-    );
+    let branch = view.worktrees[0]
+        .branch
+        .as_ref()
+        .map(ws::names::BranchName::as_str);
+    assert_eq!(branch, Some("spike/old"));
 
     commit(&wt, "found.txt", "found")?;
     git(&wt, &["push", "--quiet", "-u", "origin", "spike/old"])?;

@@ -72,8 +72,21 @@ pub fn adopt(
         std::fs::create_dir_all(&dir).map_err(Error::io(&dir))?;
     }
 
-    let slot = repo.slot(&path)?;
-    let (outcome, _) = place(&lock, &repo, &path, &branch, &slot, None)?;
+    let outcome = match repo.slot(&path)? {
+        Slot::Ours(entry) => CreateOutcome::Existing {
+            checked_out: entry.branch,
+            base: None,
+            base_mismatch: None,
+        },
+        Slot::Occupied => {
+            return Err(WorkspaceError::Occupied {
+                repo: repo.entry.name.clone(),
+                path,
+            }
+            .into());
+        }
+        Slot::Free => place(&lock, &repo, &path, &branch, None)?,
+    };
     let notes_created = space::scaffold(
         &dir,
         &space,
@@ -91,8 +104,6 @@ pub fn adopt(
             path,
             branch,
             outcome,
-            base: None,
-            base_mismatch: None,
             fetch_error,
         },
         restored_default,

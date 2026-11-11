@@ -249,12 +249,20 @@ impl From<&SpikeName> for SpaceName {
     }
 }
 
-impl RefName {
-    /// A ref that is a valid branch name names a branch on origin too.
-    pub fn as_branch(&self) -> Option<BranchName> {
-        self.0.parse().ok()
+// Branch and ref names share one rule, so these never fail.
+impl From<&RefName> for BranchName {
+    fn from(r: &RefName) -> Self {
+        Self(r.0.clone())
     }
+}
 
+impl From<&BranchName> for RefName {
+    fn from(b: &BranchName) -> Self {
+        Self(b.0.clone())
+    }
+}
+
+impl RefName {
     /// Hex of commit-id length, so worth trying as a sha.
     pub fn looks_like_sha(&self) -> bool {
         (4..=64).contains(&self.0.len()) && self.0.chars().all(|c| c.is_ascii_hexdigit())

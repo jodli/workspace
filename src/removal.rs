@@ -107,7 +107,7 @@ fn merge_check(
 
 pub fn evaluate(ws: &Workspace, found: &Found, proofs: &[MergedProof]) -> Result<Evaluated, Error> {
     let repo = ws.cloned(&found.repo)?;
-    let (_, facts) = worktree::measure(ws, found)?;
+    let (_, facts) = worktree::measure(&repo, found)?;
     let wt = Worktree::new(found, repo.git.clone());
     let merged: Vec<&CommitSha> = proofs
         .iter()

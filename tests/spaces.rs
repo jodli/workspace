@@ -108,7 +108,7 @@ fn start_is_idempotent_and_refuses_a_different_purpose() -> TestResult {
     assert_eq!(first.worktrees[0].branch.as_str(), "feat/DEMO-1");
     assert!(matches!(
         &first.worktrees[0].outcome,
-        CreateOutcome::Created
+        CreateOutcome::Created { .. }
     ));
 
     let again = f.start("DEMO-1", IssueType::Story, &[], &[REPO])?;

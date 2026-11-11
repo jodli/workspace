@@ -90,21 +90,21 @@ fn split_notes(text: &str) -> Option<(&str, &str)> {
     Some((&rest[..end], &rest[end + 1 + FENCE.len()..]))
 }
 
-/// Adds bases for repos that have none recorded yet. Recorded bases never
-/// change. `Ok(false)` when there is no frontmatter to add them to.
-pub fn record_bases(dir: &Path, bases: &BTreeMap<RepoName, RefName>) -> Result<bool, Error> {
+fn render(path: &Path, meta: &Meta) -> Result<String, Error> {
+    toml::to_string(meta).map_err(|e| Error::io(path)(std::io::Error::other(e)))
+}
+
+/// Replaces the frontmatter of an existing `SPACE.md` and keeps the body.
+/// A file without frontmatter is left alone.
+pub fn update_meta(dir: &Path, meta: &Meta) -> Result<(), Error> {
     let path = dir.join(NOTES_FILE);
     let text = std::fs::read_to_string(&path).map_err(Error::io(&path))?;
-    let Some((front, body)) = split_notes(&text) else {
-        return Ok(false);
-    };
-    let mut meta: Meta = parse_toml(&path, front)?;
-    for (repo, r) in bases {
-        meta.base.entry(repo.clone()).or_insert_with(|| r.clone());
+    if let Some((_, body)) = split_notes(&text) {
+        let front = render(&path, meta)?;
+        std::fs::write(&path, format!("{FENCE}\n{front}{FENCE}{body}"))
+            .map_err(Error::io(&path))?;
     }
-    let front = toml::to_string(&meta).map_err(|e| Error::io(&path)(std::io::Error::other(e)))?;
-    std::fs::write(&path, format!("{FENCE}\n{front}{FENCE}{body}")).map_err(Error::io(&path))?;
-    Ok(true)
+    Ok(())
 }
 
 /// Writes `SPACE.md` unless it exists. Returns whether it was written.
@@ -113,7 +113,7 @@ pub fn scaffold(dir: &Path, space: &SpaceName, meta: &Meta) -> Result<bool, Erro
     if path.exists() {
         return Ok(false);
     }
-    let front = toml::to_string(meta).map_err(|e| Error::io(&path)(std::io::Error::other(e)))?;
+    let front = render(&path, meta)?;
     let body = match &meta.purpose {
         Purpose::Spike => {
             format!("# {space}\n\n## Question\n\n## Constraints\n\n## Findings\n\n## Verdict\n")

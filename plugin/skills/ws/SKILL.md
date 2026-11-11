@@ -47,8 +47,9 @@ conventional commits, the commit type sets the version, not the branch name.
 `ws list` shows every repo and space, `ws status <space>` one space. Both read
 local refs only: remote state (`behind`, `upstream`) is as of each repo's
 `fetched` time. `ws sync` refreshes it. `ahead` and `behind` count against
-`compared_to`: the worktree's base, or the default branch when it has none or
-the base is gone.
+the worktree's `base`: its `--base`, else the default branch (`kind: default`).
+A base that no longer exists shows `kind: gone` and counts against the default
+branch.
 
 ## Clean up
 

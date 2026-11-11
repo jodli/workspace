@@ -543,7 +543,7 @@ fn failed(cmd: &Command, out: &Output) -> GitError {
     }
 }
 
-fn unexpected(args: &str, output: &str) -> GitError {
+pub(crate) fn unexpected(args: &str, output: &str) -> GitError {
     GitError::Unexpected {
         args: args.to_owned(),
         output: output.to_owned(),

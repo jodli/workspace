@@ -119,10 +119,16 @@ impl Fixture {
         self.root.join("spaces").join(space).join(repo)
     }
 
-    /// A commit pushed to `branch` on origin, by someone else. Returns its sha.
-    pub fn push_commit(&self, repo: &str, branch: &str, file: &str) -> TestResult<String> {
+    /// The teammate's clone of `repo`, fetched.
+    fn scratch(&self, repo: &str) -> TestResult<PathBuf> {
         let scratch = self.base.join("scratch").join(repo);
         git(&scratch, &["fetch", "--quiet", "origin"])?;
+        Ok(scratch)
+    }
+
+    /// A commit pushed to `branch` on origin, by someone else. Returns its sha.
+    pub fn push_commit(&self, repo: &str, branch: &str, file: &str) -> TestResult<String> {
+        let scratch = self.scratch(repo)?;
         let start = if git(&scratch, &["ls-remote", "--heads", "origin", branch])?.is_empty() {
             "origin/main".to_owned()
         } else {
@@ -144,8 +150,7 @@ impl Fixture {
 
     /// Merges `from` into `into` on origin with a merge commit.
     pub fn merge_on_origin(&self, repo: &str, from: &str, into: &str) -> TestResult {
-        let scratch = self.base.join("scratch").join(repo);
-        git(&scratch, &["fetch", "--quiet", "origin"])?;
+        let scratch = self.scratch(repo)?;
         git(
             &scratch,
             &["checkout", "--quiet", "-B", into, &format!("origin/{into}")],
@@ -175,11 +180,21 @@ impl Fixture {
 
     /// A tag on origin at `sha`.
     pub fn push_tag(&self, repo: &str, tag: &str, sha: &str) -> TestResult {
-        let scratch = self.base.join("scratch").join(repo);
-        git(&scratch, &["fetch", "--quiet", "origin"])?;
+        let scratch = self.scratch(repo)?;
         git(&scratch, &["tag", tag, sha])?;
         git(&scratch, &["push", "--quiet", "origin", tag])?;
         Ok(())
+    }
+
+    /// `ws start`, keeping its error for the test to look at.
+    pub fn try_start(
+        &self,
+        name: &str,
+        issue: IssueType,
+        bases: &[&str],
+        repos: &[&str],
+    ) -> TestResult<Result<CreateReport, ws::error::Error>> {
+        Ok(start(&self.ws()?, start_args(name, issue, bases, repos)?))
     }
 
     /// `ws start` the way the CLI calls it.

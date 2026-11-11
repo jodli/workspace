@@ -8,16 +8,14 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
-use crate::base::{Resolved, Target};
+use crate::base::{Base, BaseView, Target};
 use crate::error::Error;
 use crate::git::{Changes, Git, Rev, Untracked, Upstream};
 use crate::names::{BranchName, CommitSha, RepoName};
 use crate::space::Found;
-use crate::workspace::{Lock, Workspace};
+use crate::workspace::{Lock, Repo};
 
-/// What git says about a worktree, measured against its base: the base
-/// recorded for it in the space if that still resolves, else the default
-/// branch.
+/// What git says about a worktree, measured against its base.
 #[derive(Debug, Clone, Serialize)]
 pub struct Facts {
     pub head: Option<CommitSha>,
@@ -26,28 +24,33 @@ pub struct Facts {
     /// Commits not on the upstream, or, without a live upstream, on no ref
     /// of origin at all: what would be lost with the branch.
     pub unpushed: usize,
-    /// What `ahead` and `behind` count against, e.g. `origin/main`.
-    pub compared_to: String,
+    /// What `ahead` and `behind` count against. For kind `gone` that is the
+    /// default branch.
+    pub base: BaseView,
     pub ahead: usize,
     pub behind: usize,
-    /// Only for worktrees with a base: whether HEAD is on the default branch
-    /// too, so work merged further up the stack counts as landed.
+    /// For a worktree with its own base and commits beyond it: whether they
+    /// are on the default branch, so work merged further up a stack counts
+    /// as landed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub merged_into_default: Option<bool>,
 }
 
 impl Facts {
-    pub fn read(git: &Git, base: Option<&Target>, default: &BranchName) -> Result<Self, Error> {
+    pub fn read(git: &Git, base: &Base, default: &BranchName) -> Result<Self, Error> {
         let status = git.status(Untracked::Count)?;
-        let fallback = Target::Origin(default.clone());
-        let target = base.unwrap_or(&fallback);
+        let target = base.target(default);
         let (ahead, behind) = git.ahead_behind(target.rev())?;
         let merged_into_default = match base {
-            Some(_) => Some(git.is_ancestor(Rev::Head, Rev::Origin(default))?),
-            None => None,
+            Base::Given(_) if ahead > 0 => Some(git.is_ancestor(Rev::Head, Rev::Origin(default))?),
+            _ => None,
         };
+        // HEAD contained in an origin branch is pushed; no need to ask git.
+        let on_origin = (ahead == 0 && matches!(target, Target::Origin(_)))
+            || merged_into_default == Some(true);
         let unpushed = match &status.upstream {
             Upstream::Set { ahead, .. } => *ahead,
+            Upstream::None | Upstream::Gone { .. } if on_origin => 0,
             Upstream::None | Upstream::Gone { .. } => git.unpushed()?,
         };
         Ok(Self {
@@ -55,7 +58,7 @@ impl Facts {
             changes: status.changes,
             upstream: status.upstream,
             unpushed,
-            compared_to: target.shown(),
+            base: base.view(),
             ahead,
             behind,
             merged_into_default,
@@ -75,17 +78,11 @@ impl Facts {
     }
 }
 
-/// Facts of a found worktree, with its repo's default branch.
-pub fn measure(ws: &Workspace, found: &Found) -> Result<(BranchName, Facts), Error> {
-    let repo = ws.cloned(&found.repo)?;
+/// Facts of a found worktree of `repo`, with the repo's default branch.
+pub fn measure(repo: &Repo<'_>, found: &Found) -> Result<(BranchName, Facts), Error> {
     let default = repo.default_branch()?;
-    // A recorded base that no longer resolves, typically a branch deleted
-    // after its merge, falls back to the default branch.
-    let base = match &found.base {
-        Some(r) => Resolved::find(&repo.git, r)?.map(|found| found.target),
-        None => None,
-    };
-    let facts = Facts::read(&Git::at(&found.entry.path), base.as_ref(), &default)?;
+    let base = Base::of(&repo.git, found.base.as_ref(), &default)?;
+    let facts = Facts::read(&Git::at(&found.entry.path), &base, &default)?;
     Ok((default, facts))
 }
 

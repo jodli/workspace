@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::InputError;
 use crate::names::{BranchName, SpaceName, SpikeName, TicketKey};
+use crate::space::Purpose;
 
 /// Ticket types as the agent reports them, in the common names trackers use. `SubTask` and `Epic` exist so
 /// they can be refused with a precise hint instead of a generic parse error.
@@ -112,6 +113,8 @@ pub fn resolve(issue: IssueType, change: Option<ChangeType>) -> Result<ChangeTyp
         IssueType::Bug => ChangeType::Fix,
         IssueType::Story => ChangeType::Feat,
         IssueType::Task => return change.ok_or(InputError::ChangeRequired),
+        // `Work::parse` routes spikes away before this; the arm keeps the
+        // match total.
         IssueType::Spike => return Err(InputError::SpikeFlag("--change")),
         IssueType::SubTask => return Err(InputError::SubTask),
         IssueType::Epic => return Err(InputError::Epic),
@@ -134,30 +137,35 @@ pub enum Work {
 }
 
 impl Work {
-    /// Reads `ws start <name> --issue <type>`: a spike takes a free-form
-    /// lowercase name and no ticket flags; everything else takes a ticket key.
+    /// Reads `ws start <name> --issue <type>`, with the space purpose it
+    /// records. A spike takes a free-form lowercase name and no ticket flags;
+    /// everything else takes a ticket key.
     pub fn parse(
         name: &str,
         issue: IssueType,
         change: Option<ChangeType>,
-        has_parent: bool,
-    ) -> Result<Self, InputError> {
+        parent: Option<TicketKey>,
+    ) -> Result<(Self, Purpose), InputError> {
         if issue == IssueType::Spike {
             if change.is_some() {
                 return Err(InputError::SpikeFlag("--change"));
             }
-            if has_parent {
+            if parent.is_some() {
                 return Err(InputError::SpikeFlag("--parent"));
             }
-            return Ok(Self::Spike(name.parse()?));
+            return Ok((Self::Spike(name.parse()?), Purpose::Spike));
         }
-        let key = name
+        let key: TicketKey = name
             .parse()
             .map_err(|_| InputError::NotTicketKey(name.to_owned()))?;
-        Ok(Self::Ticket {
-            key,
-            change: resolve(issue, change)?,
-        })
+        let change = resolve(issue, change)?;
+        let purpose = Purpose::Ticket {
+            ticket: key.clone(),
+            issue,
+            change,
+            parent,
+        };
+        Ok((Self::Ticket { key, change }, purpose))
     }
 
     pub fn space(&self) -> SpaceName {
