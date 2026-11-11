@@ -23,15 +23,21 @@ the hint names the fix.
    - Task: `--issue task --change <c>`. Judge `<c>` from the ticket: `feat`, `fix`, `chore`, `refactor`, `docs`, `test`, `ci`, `perf` or `build`.
    - Sub-task: the parent ticket's type with the rule above, plus `--parent <PARENT-KEY>`.
    - Epic: not worked on directly. Start one of its child tickets.
+   - No ticket, exploration: `--issue spike`, with a lowercase name instead
+     of the key. The branch is `private/<name>` in every repo.
 2. `ws start <KEY> --issue <type> [--change <c>] <repo>...`. Work in the
    `path` of each worktree in the result. The branch prefix follows each
    repo's convention.
-3. Exploration without a ticket: `ws spike <name> <repo>...`.
+3. Not from the default branch: `--base <ref>` starts every new branch from
+   a branch on origin, a tag or a commit; `--base <repo>=<ref>` for one repo.
+   Use it to stack on an unmerged branch or to fix a release tag. A base that
+   does not exist in a repo fails the whole call; nothing is created.
 4. An existing branch, e.g. to review a PR/MR: `ws adopt <space> <repo> <branch>`.
 
 Re-running any of these is safe; existing worktrees are reported and left
-alone. New worktrees get `target/` and `node_modules/` copied from another
-worktree of the repo; pass `--cold` to skip that.
+alone, with `base_mismatch` if they were started from another base. New
+worktrees get `target/` and `node_modules/` copied from another worktree of
+the repo; pass `--cold` to skip that.
 
 Follow the repo's commit convention. Where release tooling parses
 conventional commits, the commit type sets the version, not the branch name.
@@ -40,12 +46,14 @@ conventional commits, the commit type sets the version, not the branch name.
 
 `ws list` shows every repo and space, `ws status <space>` one space. Both read
 local refs only: remote state (`behind`, `upstream`) is as of each repo's
-`fetched` time. `ws sync` refreshes it.
+`fetched` time. `ws sync` refreshes it. `ahead` and `behind` count against
+`compared_to`: the worktree's base, or the default branch when it has none or
+the base is gone.
 
 ## Clean up
 
 1. `ws prune` fetches, then reports each worktree as one of:
-   - `finished`: the work landed. Removed by `--yes`.
+   - `finished`: the work landed, in its base or the default branch. Removed by `--yes`.
    - `active`: safe, but not landed (`progress`: `no_commits` or `unmerged`). Left alone.
    - `kept`: removing it would lose work (`reason`). Leave it to whoever owns it.
 2. Where an entry has `merge_check`, run its `command` (the forge CLI, `gh` or

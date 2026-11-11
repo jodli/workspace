@@ -14,6 +14,13 @@ canonical clones stay untouched on their default branch.
 Every command prints JSON for an agent to read; `ws --help` lists them. The
 workflow an agent follows is in [plugin/skills/ws/SKILL.md](plugin/skills/ws/SKILL.md).
 
+```bash
+ws start KEY-1 --issue bug repo-a repo-b            # fix/KEY-1 from the default branch
+ws start KEY-2 --issue bug --base v1.0.0 repo-a     # hotfix from a release tag
+ws start KEY-3 --issue story --base repo-a=feature/X repo-a repo-b
+ws start probe-x --issue spike repo-a               # private/probe-x, no ticket
+```
+
 ## Install
 
 ```bash
