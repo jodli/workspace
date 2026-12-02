@@ -1,5 +1,6 @@
 //! `ws doctor`: everything that has to hold before the other commands work.
 
+use std::fmt::Write as _;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
@@ -65,12 +66,12 @@ pub fn doctor(ws: &Workspace) -> Result<DoctorReport, Error> {
             local,
         )
     });
-    let mut checks = local?;
+    let mut checks = local;
     checks.extend(network);
     Ok(DoctorReport { checks })
 }
 
-fn local(ws: &Workspace) -> Result<Vec<Check>, Error> {
+fn local(ws: &Workspace) -> Vec<Check> {
     let mut checks = vec![Git::version().map_or_else(
         |e| {
             check(
@@ -97,19 +98,26 @@ fn local(ws: &Workspace) -> Result<Vec<Check>, Error> {
     ));
 
     let repos: Vec<_> = ws.repos().collect();
-    let off: Vec<String> = par_map(&repos, |r| {
-        r.facts().map(|f| (r.entry.name.to_string(), f.canonical))
-    })
-    .into_iter()
-    .collect::<Result<Vec<_>, _>>()?
-    .into_iter()
-    .filter(|(_, c)| *c != Canonical::Ok)
-    .map(|(name, c)| format!("{name}: {c:?}"))
-    .collect();
+    let facts = par_map(&repos, |r| (r.entry.name.to_string(), r.facts()));
+    let mut empty = Vec::new();
+    let mut off = Vec::new();
+    for (name, f) in facts {
+        match f {
+            Ok(f) if f.canonical == Canonical::Ok => {}
+            Ok(f) => off.push(format!("{name}: {:?}", f.canonical)),
+            // Nothing to be off from yet; listed so it is not forgotten.
+            Err(e) if e.is_empty_origin() => empty.push(name),
+            Err(e) => off.push(format!("{name}: {e}")),
+        }
+    }
+    let mut ok_detail = "all on a clean default branch".to_owned();
+    if !empty.is_empty() {
+        write!(ok_detail, "; origin empty: {}", empty.join(", ")).ok();
+    }
     checks.push(none_of(
         "repos_canonical",
         &off,
-        "all on a clean default branch".to_owned(),
+        ok_detail,
         "move work into a space with `ws adopt`; that also restores the repo",
     ));
 
@@ -120,7 +128,7 @@ fn local(ws: &Workspace) -> Result<Vec<Check>, Error> {
         legacy.display().to_string(),
         "move each worktree into spaces/ (see the ws skill), then remove spikes/",
     ));
-    Ok(checks)
+    checks
 }
 
 /// Reachability first: without it the ssh check would only time out.
