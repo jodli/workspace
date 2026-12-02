@@ -279,12 +279,6 @@ pub enum Error {
 }
 
 impl Error {
-    /// The repo's origin has no branches yet. Commands that look at all repos
-    /// report that as the repo's state instead of failing.
-    pub fn is_empty_origin(&self) -> bool {
-        matches!(self, Self::Workspace(WorkspaceError::EmptyOrigin(_)))
-    }
-
     pub fn io(path: impl Into<PathBuf>) -> impl FnOnce(std::io::Error) -> Self {
         let path = path.into();
         move |source| Self::Io { path, source }

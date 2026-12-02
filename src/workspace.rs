@@ -179,6 +179,11 @@ impl Repo<'_> {
     /// Asked once per repo and run. `EmptyOrigin` for a remote nobody pushed
     /// to yet.
     pub fn default_branch(&self) -> Result<BranchName, Error> {
+        self.origin_default()?
+            .ok_or_else(|| WorkspaceError::EmptyOrigin(self.entry.name.clone()).into())
+    }
+
+    fn origin_default(&self) -> Result<Option<BranchName>, Error> {
         let cached = self
             .ws
             .defaults
@@ -186,20 +191,22 @@ impl Repo<'_> {
             .ok()
             .and_then(|m| m.get(&self.entry.name).cloned());
         if let Some(b) = cached {
-            return Ok(b);
+            return Ok(Some(b));
         }
-        let b = self
-            .git
-            .default_branch()?
-            .ok_or_else(|| WorkspaceError::EmptyOrigin(self.entry.name.clone()))?;
+        let Some(b) = self.git.default_branch()? else {
+            return Ok(None);
+        };
         if let Ok(mut m) = self.ws.defaults.lock() {
             m.insert(self.entry.name.clone(), b.clone());
         }
-        Ok(b)
+        Ok(Some(b))
     }
 
-    pub fn facts(&self) -> Result<RepoFacts, Error> {
-        let default_branch = self.default_branch()?;
+    /// `None` while origin has no branches: there is nothing to compare with.
+    pub fn facts(&self) -> Result<Option<RepoFacts>, Error> {
+        let Some(default_branch) = self.origin_default()? else {
+            return Ok(None);
+        };
         let status = self.git.status(Untracked::Skip)?;
         // Cloned while origin was empty: HEAD stays unborn until sync
         // fast-forwards it to origin's first commits.
@@ -227,13 +234,13 @@ impl Repo<'_> {
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| jiff::Timestamp::try_from(t).ok());
-        Ok(RepoFacts {
+        Ok(Some(RepoFacts {
             fetched,
             branch: status.branch,
             default_branch,
             canonical,
             behind,
-        })
+        }))
     }
 
     /// What is at `path`, from this repo's point of view.

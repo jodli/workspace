@@ -259,11 +259,14 @@ impl Git {
             .map(drop)
     }
 
-    /// Sets `origin/HEAD` from the remote if it is missing. Network.
+    /// Sets `origin/HEAD` from the remote if it is missing. Network. Leaves
+    /// a remote without branches alone: there is no HEAD to set and
+    /// `remote set-head --auto` fails on it.
     pub fn ensure_origin_head(&self, _: &Lock) -> Result<()> {
         if self
             .query(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])?
             .is_none()
+            && !self.origin_branches()?.is_empty()
         {
             self.read_net(Net::Yes, ["remote", "set-head", "origin", "--auto"])?;
         }
@@ -288,36 +291,35 @@ impl Git {
                 .map(Some)
                 .map_err(|_| self.unexpected("symbolic-ref origin/HEAD", b));
         }
-        let present = self.read(
-            std::iter::once("for-each-ref".to_owned())
-                .chain(std::iter::once("--format=%(refname:lstrip=3)".to_owned()))
-                .chain(USUAL.iter().map(|b| format!("refs/remotes/origin/{b}"))),
-        )?;
-        let present: Vec<&str> = present.lines().collect();
-        if let Some(b) = USUAL.iter().find(|b| present.contains(b)) {
-            return b
-                .parse()
-                .map(Some)
-                .map_err(|_| self.unexpected("for-each-ref refs/remotes/origin", b));
+        let present = self.origin_branches()?;
+        if present.is_empty() {
+            return Ok(None);
         }
-        if self.origin_has_branches()? {
-            Err(self.unexpected(
-                "symbolic-ref refs/remotes/origin/HEAD",
-                "origin has no default branch",
-            ))
-        } else {
-            Ok(None)
-        }
+        USUAL
+            .iter()
+            .find(|b| present.iter().any(|p| p == *b))
+            .and_then(|b| b.parse().ok())
+            .map(Some)
+            .ok_or_else(|| {
+                self.unexpected(
+                    "symbolic-ref refs/remotes/origin/HEAD",
+                    "origin has no default branch",
+                )
+            })
     }
 
-    /// False for a remote nobody pushed to yet. Local, as of the last fetch.
-    pub fn origin_has_branches(&self) -> Result<bool> {
+    /// Branch names on origin as of the last fetch, without `HEAD`.
+    fn origin_branches(&self) -> Result<Vec<String>> {
         let refs = self.read([
             "for-each-ref",
-            "--format=%(refname)",
+            "--format=%(refname:lstrip=3)",
             "refs/remotes/origin/",
         ])?;
-        Ok(refs.lines().any(|r| r != "refs/remotes/origin/HEAD"))
+        Ok(refs
+            .lines()
+            .filter(|b| *b != "HEAD")
+            .map(str::to_owned)
+            .collect())
     }
 
     pub fn status(&self, untracked: Untracked) -> Result<Status> {
