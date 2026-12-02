@@ -12,21 +12,8 @@ use ws::cmd::sync::{SyncOutcome, sync};
 use ws::error::Exit;
 use ws::workspace::Canonical;
 
+// Second in the roster after REPO, so reports have it at index 1.
 const EMPTY: &str = "repo-empty";
-
-fn state_of<'a>(r: &'a ws::cmd::list::ListReport, name: &str) -> Option<&'a RepoState> {
-    r.repos
-        .iter()
-        .find(|v| v.name.as_str() == name)
-        .map(|v| &v.state)
-}
-
-fn outcome_of<'a>(r: &'a ws::cmd::sync::SyncReport, name: &str) -> Option<&'a SyncOutcome> {
-    r.repos
-        .iter()
-        .find(|s| s.repo.as_str() == name)
-        .map(|s| &s.outcome)
-}
 
 #[test]
 fn empty_origin_is_a_state_not_an_error() -> TestResult {
@@ -34,18 +21,15 @@ fn empty_origin_is_a_state_not_an_error() -> TestResult {
     f.add_empty(EMPTY)?;
 
     let r = list(&f.ws()?)?;
-    assert!(matches!(state_of(&r, EMPTY), Some(RepoState::Empty)));
-    assert!(matches!(state_of(&r, REPO), Some(RepoState::Cloned(_))));
+    assert!(matches!(&r.repos[1].state, RepoState::Empty));
+    assert!(matches!(&r.repos[0].state, RepoState::Cloned(_)));
     assert_eq!(r.exit(), Exit::Ok);
     let json = serde_json::to_value(&r)?;
     assert_eq!(json["repos"][1]["state"], "empty");
 
     let s = sync(&f.ws()?)?;
-    assert!(matches!(outcome_of(&s, EMPTY), Some(SyncOutcome::Empty)));
-    assert!(matches!(
-        outcome_of(&s, REPO),
-        Some(SyncOutcome::UpToDate { .. })
-    ));
+    assert!(matches!(&s.repos[1].outcome, SyncOutcome::Empty));
+    assert!(matches!(&s.repos[0].outcome, SyncOutcome::UpToDate { .. }));
     assert_eq!(s.exit(), Exit::Ok);
 
     // Commands that need a default branch say why, on that repo.
@@ -68,8 +52,8 @@ fn first_push_makes_it_a_normal_repo() -> TestResult {
 
     let s = sync(&f.ws()?)?;
     assert!(matches!(
-        outcome_of(&s, EMPTY),
-        Some(SyncOutcome::FastForwarded { commits: 1, .. })
+        &s.repos[1].outcome,
+        SyncOutcome::FastForwarded { commits: 1, .. }
     ));
     assert_eq!(
         git(&f.root.join("repos").join(EMPTY), &["rev-parse", "HEAD"])?,
@@ -78,8 +62,8 @@ fn first_push_makes_it_a_normal_repo() -> TestResult {
 
     let r = list(&f.ws()?)?;
     assert!(matches!(
-        state_of(&r, EMPTY),
-        Some(RepoState::Cloned(facts)) if facts.canonical == Canonical::Ok && facts.behind == 0
+        &r.repos[1].state,
+        RepoState::Cloned(facts) if facts.canonical == Canonical::Ok && facts.behind == 0
     ));
     Ok(())
 }
@@ -102,9 +86,9 @@ fn broken_repo_fails_alone() -> TestResult {
     )?;
 
     let r = list(&f.ws()?)?;
-    assert!(matches!(state_of(&r, REPO), Some(RepoState::Cloned(_))));
-    let Some(RepoState::Failed(failure)) = state_of(&r, "repo-b") else {
-        return Err(format!("{:?}", state_of(&r, "repo-b")).into());
+    assert!(matches!(&r.repos[0].state, RepoState::Cloned(_)));
+    let RepoState::Failed(failure) = &r.repos[1].state else {
+        return Err(format!("{:?}", r.repos[1].state).into());
     };
     assert!(
         failure.error.message.contains("repo-b"),

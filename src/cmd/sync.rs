@@ -81,12 +81,10 @@ fn sync_one(ws: &Workspace, lock: &Lock, entry: &RepoEntry) -> Result<SyncOutcom
         return Ok(SyncOutcome::Cloned);
     };
     repo.git.fetch(lock)?;
-    // `remote set-head --auto` fails on a remote without branches.
-    if !repo.git.origin_has_branches()? {
-        return Ok(SyncOutcome::Empty);
-    }
     repo.git.ensure_origin_head(lock)?;
-    let facts = repo.facts()?;
+    let Some(facts) = repo.facts()? else {
+        return Ok(SyncOutcome::Empty);
+    };
     if facts.canonical != Canonical::Ok {
         return Ok(SyncOutcome::Skipped {
             canonical: facts.canonical,

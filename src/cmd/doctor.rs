@@ -1,6 +1,5 @@
 //! `ws doctor`: everything that has to hold before the other commands work.
 
-use std::fmt::Write as _;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
@@ -103,17 +102,21 @@ fn local(ws: &Workspace) -> Vec<Check> {
     let mut off = Vec::new();
     for (name, f) in facts {
         match f {
-            Ok(f) if f.canonical == Canonical::Ok => {}
-            Ok(f) => off.push(format!("{name}: {:?}", f.canonical)),
+            Ok(Some(f)) if f.canonical == Canonical::Ok => {}
+            Ok(Some(f)) => off.push(format!("{name}: {:?}", f.canonical)),
             // Nothing to be off from yet; listed so it is not forgotten.
-            Err(e) if e.is_empty_origin() => empty.push(name),
+            Ok(None) => empty.push(name),
             Err(e) => off.push(format!("{name}: {e}")),
         }
     }
-    let mut ok_detail = "all on a clean default branch".to_owned();
-    if !empty.is_empty() {
-        write!(ok_detail, "; origin empty: {}", empty.join(", ")).ok();
-    }
+    let ok_detail = if empty.is_empty() {
+        "all on a clean default branch".to_owned()
+    } else {
+        format!(
+            "all on a clean default branch; origin empty: {}",
+            empty.join(", ")
+        )
+    };
     checks.push(none_of(
         "repos_canonical",
         &off,

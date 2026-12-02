@@ -87,8 +87,8 @@ pub fn list(ws: &Workspace) -> Result<ListReport, Error> {
         path: ws.repo_dir(&entry.name),
         state: match ws.repo(entry).map(|r| r.facts()) {
             None => RepoState::NotCloned,
-            Some(Ok(facts)) => RepoState::Cloned(facts),
-            Some(Err(e)) if e.is_empty_origin() => RepoState::Empty,
+            Some(Ok(None)) => RepoState::Empty,
+            Some(Ok(Some(facts))) => RepoState::Cloned(facts),
             Some(Err(e)) => RepoState::Failed(e.into()),
         },
     });
