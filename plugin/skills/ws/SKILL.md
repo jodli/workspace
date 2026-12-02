@@ -49,7 +49,8 @@ local refs only: remote state (`behind`, `upstream`) is as of each repo's
 `fetched` time. `ws sync` refreshes it. `ahead` and `behind` count against
 the worktree's `base`: its `--base`, else the default branch (`kind: default`).
 A base that no longer exists shows `kind: gone` and counts against the default
-branch.
+branch. A repo's `state` is `cloned`, `not_cloned`, `empty` (origin has no
+commits yet, nothing to start from) or `failed` (see its `error`).
 
 ## Clean up
 

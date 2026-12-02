@@ -5,9 +5,9 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
-use super::Report;
+use super::{Failure, Report};
 use crate::branch::PrefixStyle;
-use crate::error::Error;
+use crate::error::{Error, Exit};
 use crate::names::{BranchName, RemotePath, RepoName, SpaceName};
 use crate::removal::MissingView;
 use crate::space::{self, Found, Meta, SpaceScan};
@@ -21,7 +21,15 @@ pub struct ListReport {
     pub spaces: Vec<SpaceView>,
 }
 
-impl Report for ListReport {}
+impl Report for ListReport {
+    fn exit(&self) -> Exit {
+        Exit::incomplete_if(
+            self.repos
+                .iter()
+                .any(|r| matches!(r.state, RepoState::Failed(_))),
+        )
+    }
+}
 
 #[derive(Debug, Serialize)]
 pub struct RepoView {
@@ -29,8 +37,20 @@ pub struct RepoView {
     pub remote: RemotePath,
     pub style: PrefixStyle,
     pub path: PathBuf,
-    /// `null` when the repo is in the roster but not cloned.
-    pub state: Option<RepoFacts>,
+    #[serde(flatten)]
+    pub state: RepoState,
+}
+
+/// One repo never hides the others: whatever is wrong with it lands here.
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RepoState {
+    /// In the roster, `ws sync` clones it.
+    NotCloned,
+    /// Cloned, but origin has no branches yet.
+    Empty,
+    Cloned(RepoFacts),
+    Failed(Failure),
 }
 
 #[derive(Debug, Serialize)]
@@ -60,17 +80,18 @@ pub struct WorktreeView {
 
 pub fn list(ws: &Workspace) -> Result<ListReport, Error> {
     let entries: Vec<_> = ws.roster.iter().collect();
-    let repos = par_map(&entries, |entry| {
-        Ok::<_, Error>(RepoView {
-            name: entry.name.clone(),
-            remote: entry.remote.clone(),
-            style: entry.style,
-            path: ws.repo_dir(&entry.name),
-            state: ws.repo(entry).map(|r| r.facts()).transpose()?,
-        })
-    })
-    .into_iter()
-    .collect::<Result<_, _>>()?;
+    let repos = par_map(&entries, |entry| RepoView {
+        name: entry.name.clone(),
+        remote: entry.remote.clone(),
+        style: entry.style,
+        path: ws.repo_dir(&entry.name),
+        state: match ws.repo(entry).map(|r| r.facts()) {
+            None => RepoState::NotCloned,
+            Some(Ok(facts)) => RepoState::Cloned(facts),
+            Some(Err(e)) if e.is_empty_origin() => RepoState::Empty,
+            Some(Err(e)) => RepoState::Failed(e.into()),
+        },
+    });
     Ok(ListReport {
         root: ws.root.clone(),
         repos,

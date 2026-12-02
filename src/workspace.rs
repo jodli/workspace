@@ -176,7 +176,8 @@ impl Repo<'_> {
         self.ws.repo_dir(&self.entry.name)
     }
 
-    /// Asked once per repo and run.
+    /// Asked once per repo and run. `EmptyOrigin` for a remote nobody pushed
+    /// to yet.
     pub fn default_branch(&self) -> Result<BranchName, Error> {
         let cached = self
             .ws
@@ -187,7 +188,10 @@ impl Repo<'_> {
         if let Some(b) = cached {
             return Ok(b);
         }
-        let b = self.git.default_branch()?;
+        let b = self
+            .git
+            .default_branch()?
+            .ok_or_else(|| WorkspaceError::EmptyOrigin(self.entry.name.clone()))?;
         if let Ok(mut m) = self.ws.defaults.lock() {
             m.insert(self.entry.name.clone(), b.clone());
         }
@@ -197,7 +201,13 @@ impl Repo<'_> {
     pub fn facts(&self) -> Result<RepoFacts, Error> {
         let default_branch = self.default_branch()?;
         let status = self.git.status(Untracked::Skip)?;
-        let (ahead, behind) = self.git.ahead_behind(Rev::Origin(&default_branch))?;
+        // Cloned while origin was empty: HEAD stays unborn until sync
+        // fast-forwards it to origin's first commits.
+        let (ahead, behind) = if status.head.is_some() {
+            self.git.ahead_behind(Rev::Origin(&default_branch))?
+        } else {
+            (0, self.git.count(Rev::Origin(&default_branch))?)
+        };
         // Untracked files do not count: they block nothing and sync's
         // fast-forward refuses by itself if one would be overwritten.
         let canonical = if status.branch.as_ref() != Some(&default_branch) {

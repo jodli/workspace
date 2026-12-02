@@ -103,6 +103,38 @@ impl Fixture {
         })
     }
 
+    /// A roster repo whose origin nobody pushed to yet, cloned like `ws sync`
+    /// would.
+    pub fn add_empty(&self, name: &str) -> TestResult {
+        let origin = self.origin(name);
+        git(
+            &self.base,
+            &["init", "--quiet", "--bare", "-b", "main", path(&origin)?],
+        )?;
+        git(
+            &self.root.join("repos"),
+            &["clone", "--quiet", path(&origin)?, name],
+        )?;
+        let roster = self.root.join("repos.tsv");
+        let mut tsv = std::fs::read_to_string(&roster)?;
+        writeln!(tsv, "{name}\tgroup/{name}\t")?;
+        std::fs::write(roster, tsv)?;
+        Ok(())
+    }
+
+    /// The first commit on `main` of an empty origin. Returns its sha.
+    pub fn push_first_commit(&self, repo: &str) -> TestResult<String> {
+        let seed = self.base.join("seed").join(repo);
+        std::fs::create_dir_all(&seed)?;
+        git(&seed, &["init", "--quiet", "-b", "main"])?;
+        let sha = commit(&seed, "README", "first")?;
+        git(
+            &seed,
+            &["push", "--quiet", path(&self.origin(repo))?, "main"],
+        )?;
+        Ok(sha)
+    }
+
     pub fn ws(&self) -> TestResult<Workspace> {
         Ok(Workspace::open(&self.root)?)
     }

@@ -271,8 +271,10 @@ impl Git {
     }
 
     /// The branch `origin/HEAD` points at, else the first of the usual names
-    /// that exists on origin. Local only; `sync` keeps `origin/HEAD` current.
-    pub fn default_branch(&self) -> Result<BranchName> {
+    /// that exists on origin. `None` when origin has no branches at all: a
+    /// remote nobody pushed to yet. Local only; `sync` keeps `origin/HEAD`
+    /// current.
+    pub fn default_branch(&self) -> Result<Option<BranchName>> {
         const USUAL: [&str; 4] = ["main", "master", "trunk", "develop"];
         let pointed = self.query([
             "symbolic-ref",
@@ -283,7 +285,8 @@ impl Git {
         if let Some(b) = pointed.as_deref().and_then(|s| s.strip_prefix("origin/")) {
             return b
                 .parse()
-                .map_err(|_| unexpected("symbolic-ref origin/HEAD", b));
+                .map(Some)
+                .map_err(|_| self.unexpected("symbolic-ref origin/HEAD", b));
         }
         let present = self.read(
             std::iter::once("for-each-ref".to_owned())
@@ -291,16 +294,30 @@ impl Git {
                 .chain(USUAL.iter().map(|b| format!("refs/remotes/origin/{b}"))),
         )?;
         let present: Vec<&str> = present.lines().collect();
-        USUAL
-            .iter()
-            .find(|b| present.contains(b))
-            .and_then(|b| b.parse().ok())
-            .ok_or_else(|| {
-                unexpected(
-                    "symbolic-ref refs/remotes/origin/HEAD",
-                    "origin has no default branch",
-                )
-            })
+        if let Some(b) = USUAL.iter().find(|b| present.contains(b)) {
+            return b
+                .parse()
+                .map(Some)
+                .map_err(|_| self.unexpected("for-each-ref refs/remotes/origin", b));
+        }
+        if self.origin_has_branches()? {
+            Err(self.unexpected(
+                "symbolic-ref refs/remotes/origin/HEAD",
+                "origin has no default branch",
+            ))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// False for a remote nobody pushed to yet. Local, as of the last fetch.
+    pub fn origin_has_branches(&self) -> Result<bool> {
+        let refs = self.read([
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/remotes/origin/",
+        ])?;
+        Ok(refs.lines().any(|r| r != "refs/remotes/origin/HEAD"))
     }
 
     pub fn status(&self, untracked: Untracked) -> Result<Status> {
@@ -316,7 +333,7 @@ impl Git {
             "--ignored=no",
             mode,
         ])?;
-        parse_status(&s).ok_or_else(|| unexpected("status --porcelain=v2", &s))
+        parse_status(&s).ok_or_else(|| self.unexpected("status --porcelain=v2", &s))
     }
 
     /// `(ahead, behind)` of HEAD relative to `base`.
@@ -326,8 +343,15 @@ impl Git {
         let mut nums = s.split_whitespace().map(str::parse::<usize>);
         match (nums.next(), nums.next()) {
             (Some(Ok(behind)), Some(Ok(ahead))) => Ok((ahead, behind)),
-            _ => Err(unexpected("rev-list --left-right --count", &s)),
+            _ => Err(self.unexpected("rev-list --left-right --count", &s)),
         }
+    }
+
+    /// Commits reachable from `rev`.
+    pub fn count(&self, rev: Rev<'_>) -> Result<usize> {
+        let s = self.read(["rev-list", "--count", &rev.spec()])?;
+        s.parse()
+            .map_err(|_| self.unexpected("rev-list --count", &s))
     }
 
     /// The commit `rev` points at, peeling tags. `None` if it does not exist.
@@ -338,7 +362,7 @@ impl Git {
         };
         out.parse()
             .map(Some)
-            .map_err(|_| unexpected("rev-parse --verify", &out))
+            .map_err(|_| self.unexpected("rev-parse --verify", &out))
     }
 
     pub fn is_ancestor(&self, commit: Rev<'_>, of: Rev<'_>) -> Result<bool> {
@@ -352,7 +376,7 @@ impl Git {
     pub fn unpushed(&self) -> Result<usize> {
         let s = self.read(["rev-list", "--count", "HEAD", "--not", "--remotes=origin"])?;
         s.parse()
-            .map_err(|_| unexpected("rev-list --count --not --remotes", &s))
+            .map_err(|_| self.unexpected("rev-list --count --not --remotes", &s))
     }
 
     pub fn has(&self, rev: Rev<'_>) -> Result<bool> {
@@ -435,6 +459,16 @@ impl Git {
 
     pub fn config_get(&self, key: &str) -> Result<Option<String>> {
         self.query(["config", "--get", key])
+    }
+
+    /// Output that does not parse. Carries the directory, so the error names
+    /// the repo or worktree like a failed command does through `-C`.
+    pub(crate) fn unexpected(&self, args: &str, output: &str) -> GitError {
+        GitError::Unexpected {
+            dir: self.dir.clone(),
+            args: args.to_owned(),
+            output: output.to_owned(),
+        }
     }
 }
 
@@ -540,13 +574,6 @@ fn failed(cmd: &Command, out: &Output) -> GitError {
             .code()
             .map_or_else(|| "signal".to_owned(), |c| format!("exit {c}")),
         stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-    }
-}
-
-pub(crate) fn unexpected(args: &str, output: &str) -> GitError {
-    GitError::Unexpected {
-        args: args.to_owned(),
-        output: output.to_owned(),
     }
 }
 

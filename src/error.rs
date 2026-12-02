@@ -179,6 +179,8 @@ pub enum WorkspaceError {
     NoSuchBranch { repo: RepoName, branch: BranchName },
     #[error("{repo} has {branch} checked out with uncommitted changes")]
     CheckedOutDirty { repo: RepoName, branch: BranchName },
+    #[error("origin of {0} has no branches yet")]
+    EmptyOrigin(RepoName),
 }
 
 impl WorkspaceError {
@@ -192,6 +194,7 @@ impl WorkspaceError {
             Self::Occupied { .. } => "workspace.occupied",
             Self::NoSuchBranch { .. } => "workspace.no_such_branch",
             Self::CheckedOutDirty { .. } => "workspace.checked_out_dirty",
+            Self::EmptyOrigin(_) => "workspace.empty_origin",
         }
     }
 
@@ -215,6 +218,9 @@ impl WorkspaceError {
             Self::CheckedOutDirty { .. } => {
                 "commit or stash in repos/<repo> first; it must stay on its default branch".into()
             }
+            Self::EmptyOrigin(_) => "nothing to branch from until someone pushes a first commit; \
+                 `ws sync` picks it up then"
+                .into(),
         })
     }
 }
@@ -229,8 +235,12 @@ pub enum GitError {
         code: String,
         stderr: String,
     },
-    #[error("`git {args}` printed something unexpected: {output}")]
-    Unexpected { args: String, output: String },
+    #[error("`git -C {} {args}` printed something unexpected: {output}", dir.display())]
+    Unexpected {
+        dir: PathBuf,
+        args: String,
+        output: String,
+    },
 }
 
 impl GitError {
@@ -269,6 +279,12 @@ pub enum Error {
 }
 
 impl Error {
+    /// The repo's origin has no branches yet. Commands that look at all repos
+    /// report that as the repo's state instead of failing.
+    pub fn is_empty_origin(&self) -> bool {
+        matches!(self, Self::Workspace(WorkspaceError::EmptyOrigin(_)))
+    }
+
     pub fn io(path: impl Into<PathBuf>) -> impl FnOnce(std::io::Error) -> Self {
         let path = path.into();
         move |source| Self::Io { path, source }

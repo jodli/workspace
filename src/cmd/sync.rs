@@ -27,9 +27,18 @@ pub struct RepoSync {
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum SyncOutcome {
     Cloned,
-    UpToDate { branch: BranchName },
-    FastForwarded { branch: BranchName, commits: usize },
-    Skipped { canonical: Canonical },
+    /// Origin has no branches yet; nothing to fast-forward.
+    Empty,
+    UpToDate {
+        branch: BranchName,
+    },
+    FastForwarded {
+        branch: BranchName,
+        commits: usize,
+    },
+    Skipped {
+        canonical: Canonical,
+    },
     Failed(Failure),
 }
 
@@ -72,6 +81,10 @@ fn sync_one(ws: &Workspace, lock: &Lock, entry: &RepoEntry) -> Result<SyncOutcom
         return Ok(SyncOutcome::Cloned);
     };
     repo.git.fetch(lock)?;
+    // `remote set-head --auto` fails on a remote without branches.
+    if !repo.git.origin_has_branches()? {
+        return Ok(SyncOutcome::Empty);
+    }
     repo.git.ensure_origin_head(lock)?;
     let facts = repo.facts()?;
     if facts.canonical != Canonical::Ok {

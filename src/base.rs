@@ -7,7 +7,7 @@ use std::str::FromStr;
 use serde::Serialize;
 
 use crate::error::{GitError, InputError};
-use crate::git::{Git, Rev, unexpected};
+use crate::git::{Git, Rev};
 use crate::names::{BranchName, CommitSha, RefName, RepoName};
 
 /// One `--base` flag: `<ref>` for every repo, or `<repo>=<ref>` for one.
@@ -190,7 +190,7 @@ impl Base {
 /// Where the default branch is on origin.
 pub fn default_sha(git: &Git, branch: &BranchName) -> Result<CommitSha, GitError> {
     git.commit_of(Rev::Origin(branch))?
-        .ok_or_else(|| unexpected("rev-parse", &format!("origin has no {branch}")))
+        .ok_or_else(|| git.unexpected("rev-parse", &format!("origin has no {branch}")))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
