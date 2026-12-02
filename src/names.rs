@@ -113,7 +113,8 @@ name_type!(
     /// the branch. A bare number assumes one tracker per workspace.
     TicketKey,
     "ticket key",
-    |s| is_project_key(s) || (!s.is_empty() && s.len() <= 20 && s.chars().all(|c| c.is_ascii_digit())),
+    |s| is_project_key(s)
+        || (!s.is_empty() && s.len() <= 20 && s.chars().all(|c| c.is_ascii_digit())),
     "PROJ-123 (uppercase project key, dash, number) or a bare issue number"
 );
 
@@ -126,7 +127,8 @@ name_type!(
         && s.len() <= 60
         && !s.starts_with('-')
         && !s.ends_with('-')
-        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
     "lowercase letters, digits and '-', not starting or ending with '-'"
 );
 
@@ -144,7 +146,9 @@ name_type!(
     /// check compares against HEAD and must not match by prefix.
     CommitSha,
     "commit sha",
-    |s| matches!(s.len(), 40 | 64) && s.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+    |s| matches!(s.len(), 40 | 64)
+        && s.chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
     "full lowercase hex commit id (40 or 64 characters)"
 );
 
@@ -187,7 +191,8 @@ name_type!(
     "host",
     |s| !s.is_empty()
         && !s.starts_with(['-', '.'])
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')),
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')),
     "letters, digits, '.', '-'"
 );
 
